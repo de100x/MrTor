@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MrTor</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #10141d; color: #f1f4fc; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 1080px; padding: clamp(16px, 5vw, 54px); }
+  h1 { font-size: 2rem; margin: 0 0 .5rem; }
+  h2 { font-size: 1.1rem; margin: 0 0 .8rem; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .muted { color: #a9b6cd; }
+  .panel, .transfer { background: #181f2e; border: 1px solid #313a4e; border-radius: 12px; padding: 16px; }
+  .panel { margin-block: 16px; }
+  form, .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, input, select { font: inherit; border-radius: 8px; border: 1px solid #51617d; min-height: 42px; padding: 7px 12px; }
+  button, select, input { color: inherit; background: #222e43; }
+  button { cursor: pointer; }
+  button:hover, select:hover { background: #354760; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #6ef2cd; outline-offset: 2px; }
+  .primary { background: #6ef2cd; color: #082920; border-color: #6ef2cd; font-weight: 700; }
+  .primary:hover { background: #9af8df; }
+  .magnet { flex: 1 1 220px; min-width: 0; }
+  #notice { min-height: 1.5em; color: #ffd090; overflow-wrap: anywhere; }
+  #list { display: grid; gap: 10px; }
+  .name { margin: 0 0 7px; overflow-wrap: anywhere; }
+  .detail { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: .9rem; }
+  progress { display: block; width: 100%; height: 8px; margin: 12px 0; accent-color: #6ef2cd; }
+  @media (max-width: 500px) { .controls > * { flex: 1 1 auto; } }
+</style>
+<header><h1>MrTor</h1><span id="rates" class="muted"></span></header>
+<section class="panel" aria-labelledby="add-title">
+  <h2 id="add-title"></h2>
+  <form id="sources">
+    <input id="magnet" class="magnet" placeholder="magnet:?xt=…" aria-label="Magnet">
+    <button id="add" class="primary"></button>
+    <button id="upload" type="button"></button>
+    <input id="file" type="file" accept=".torrent" hidden>
+  </form>
+</section>
+<div id="notice" role="status"></div>
+<section aria-labelledby="list-title"><h2 id="list-title"></h2><div id="list"></div></section>
+<script>
+const en = document.documentElement.lang === 'en';
+const words = en ? {
+  addTitle: 'Add a torrent', add: 'Add magnet', upload: 'Choose .torrent', transfers: 'Transfers',
+  empty: 'No torrents yet', start: 'Resume', pause: 'Pause', verify: 'Verify', remove: 'Remove',
+  confirm: 'Remove this torrent from the list?', priority: 'Priority', levels: ['Low', 'Normal', 'High'],
+  sequential: 'Sequential', added: 'Torrent added', invalid: 'Enter a magnet link', large: 'The file is larger than 16 MiB',
+  states: {stopped:'Paused', downloading:'Downloading', metadata:'Metadata', queued:'Queued', checking:'Checking',
+           seeding:'Seeding', moving:'Moving', error:'Error'}
+} : {
+  addTitle: 'Добавить раздачу', add: 'Добавить magnet', upload: 'Выбрать .torrent', transfers: 'Раздачи',
+  empty: 'Список раздач пуст', start: 'Возобновить', pause: 'Пауза', verify: 'Перепроверить', remove: 'Убрать',
+  confirm: 'Убрать раздачу из списка?', priority: 'Приоритет', levels: ['Низкий', 'Обычный', 'Высокий'],
+  sequential: 'По порядку', added: 'Раздача добавлена', invalid: 'Вставьте magnet-ссылку', large: 'Файл больше 16 МиБ',
+  states: {stopped:'На паузе', downloading:'Скачивание', metadata:'Метаданные', queued:'В очереди', checking:'Проверка',
+           seeding:'Раздача', moving:'Перенос', error:'Ошибка'}
+};
+const $ = id => document.getElementById(id);
+for (const [id, label] of [['add-title', words.addTitle], ['add', words.add], ['upload', words.upload], ['list-title', words.transfers]]) {
+  $(id).textContent = label;
+}
+let session = '';
+async function rpc(method, args = {}) {
+  const headers = {'Content-Type':'application/json', 'X-Transmission-Session-Id':session};
+  const options = {method:'POST', headers, body:JSON.stringify({method, arguments:args})};
+  let response = await fetch('/transmission/rpc', options);
+  if (response.status === 409) {
+    session = response.headers.get('X-Transmission-Session-Id') || '';
+    headers['X-Transmission-Session-Id'] = session;
+    response = await fetch('/transmission/rpc', options);
+  }
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const result = await response.json();
+  if (result.result !== 'success') throw new Error(result.result);
+  return result.arguments;
+}
+function notice(message) { $('notice').textContent = message; }
+function element(tag, value) {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  return node;
+}
+function rate(bytes) {
+  const units = en ? ['B/s', 'KiB/s', 'MiB/s', 'GiB/s'] : ['Б/с', 'КиБ/с', 'МиБ/с', 'ГиБ/с'];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
+  return `${bytes.toLocaleString(en ? 'en' : 'ru', {maximumFractionDigits:1})} ${units[unit]}`;
+}
+let updating = false;
+let rendered = '';
+async function refresh() {
+  if (updating) return;
+  updating = true;
+  try {
+    const {torrents} = await rpc('torrent-get');
+    const down = torrents.reduce((sum, t) => sum + t.rateDownload, 0);
+    const up = torrents.reduce((sum, t) => sum + t.rateUpload, 0);
+    $('rates').textContent = `↓ ${rate(down)}  ·  ↑ ${rate(up)}`;
+    if ($('list').contains(document.activeElement)) return;
+    const snapshot = JSON.stringify(torrents);
+    if (snapshot === rendered) return;
+    rendered = snapshot;
+    $('list').replaceChildren(...(torrents.length ? torrents.map(card) : [element('p', words.empty)]));
+  } catch (error) { notice(error.message); }
+  finally { updating = false; }
+}
+async function change(method, args, message = '') {
+  try { await rpc(method, args); notice(message); document.activeElement?.blur(); await refresh(); return true; }
+  catch (error) { notice(error.message); return false; }
+}
+function card(torrent) {
+  const row = element('article'); row.className = 'transfer';
+  const name = element('h3', torrent.name); name.className = 'name';
+  const detail = element('div'); detail.className = 'detail muted';
+  const percent = Math.round(torrent.percentDone * 100);
+  detail.append(element('span', `${words.states[torrent.state] || torrent.state} · ${percent}%`),
+                element('span', `↓ ${rate(torrent.rateDownload)}`), element('span', `↑ ${rate(torrent.rateUpload)}`));
+  if (torrent.errorString) detail.append(element('span', torrent.errorString));
+  const progress = element('progress'); progress.max = 100; progress.value = percent;
+  progress.setAttribute('aria-label', torrent.name);
+  const controls = element('div'); controls.className = 'controls';
+  const ids = [torrent.id];
+  for (const [label, method] of [[torrent.status ? words.pause : words.start, torrent.status ? 'torrent-stop' : 'torrent-start'],
+                                  [words.verify, 'torrent-verify'], [words.remove, 'torrent-remove']]) {
+    const button = element('button', label);
+    button.onclick = () => { if (method !== 'torrent-remove' || confirm(words.confirm)) change(method, {ids}); };
+    controls.append(button);
+  }
+  const priority = element('select'); priority.setAttribute('aria-label', words.priority);
+  words.levels.forEach((label, index) => {
+    const option = element('option', `${words.priority} · ${label}`); option.value = index - 1; priority.add(option);
+  });
+  priority.value = torrent.bandwidthPriority;
+  priority.onchange = () => change('torrent-set', {ids, bandwidthPriority:Number(priority.value)});
+  controls.append(priority);
+  const sequential = element('button', words.sequential);
+  sequential.setAttribute('aria-pressed', String(torrent.sequentialDownload));
+  if (torrent.sequentialDownload) sequential.className = 'primary';
+  sequential.onclick = () => change('torrent-set', {ids, sequentialDownload:!torrent.sequentialDownload});
+  controls.append(sequential);
+  row.append(name, detail, progress, controls);
+  return row;
+}
+$('sources').onsubmit = async event => {
+  event.preventDefault();
+  const filename = $('magnet').value.trim();
+  if (!filename.startsWith('magnet:?')) { notice(words.invalid); return; }
+  if (await change('torrent-add', {filename}, words.added)) $('magnet').value = '';
+};
+$('upload').onclick = () => $('file').click();
+$('file').onchange = () => {
+  const file = $('file').files[0];
+  $('file').value = '';
+  if (!file) return;
+  if (file.size > 16 * 1024 * 1024) { notice(words.large); return; }
+  const reader = new FileReader();
+  reader.onload = () => change('torrent-add', {metainfo:reader.result.split(',')[1]}, words.added);
+  reader.onerror = () => notice(reader.error.message);
+  reader.readAsDataURL(file);
+};
+refresh();
+setInterval(refresh, 2500);
+</script>
+</html>

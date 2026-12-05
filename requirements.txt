@@ -1,0 +1,5 @@
+libtorrent==2.0.15
+PySide6-Essentials==6.8.3
+PySide6-Addons==6.8.3
+defusedxml==0.7.1
+regex==2025.11.3

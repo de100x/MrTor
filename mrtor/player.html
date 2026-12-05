@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{name}} · MrTor</title>
+<style>
+  :root { color-scheme: dark; background: #10141d; color: #f1f4fc; font: 16px system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  body { max-width: 960px; margin: 0 auto; padding: clamp(20px, 5vw, 54px); }
+  h1 { margin: 0 0 18px; font-size: clamp(1.35rem, 4vw, 2rem); overflow-wrap: anywhere; }
+  .panel { background: #181f2e; border: 1px solid #313a4e; border-radius: 14px; padding: clamp(12px, 3vw, 24px); }
+  audio, video { display: block; width: 100%; }
+  video { max-height: 65vh; background: #05080d; border-radius: 8px; }
+  #status { color: #b8c5dc; margin: 14px 0; min-height: 1.5em; }
+  button, #address { padding: 8px 12px; font: inherit; min-height: 44px; border: 1px solid #51617d; border-radius: 8px; }
+  button { color: #082920; background: #6ef2cd; border-color: #6ef2cd; cursor: pointer; }
+  button:hover { background: #a2f8e2; }
+  :focus-visible { outline: 2px solid #f1f4fc; outline-offset: 3px; }
+  #address { width: 100%; margin-top: 10px; color: inherit; background: #222e43; }
+  #seek-panel { margin: 0 0 14px; color: #b8c5dc; }
+  #seek-panel label { display: flex; justify-content: space-between; gap: 12px; }
+  #seek { width: 100%; margin: 0; min-height: 30px; accent-color: #6ef2cd; }
+</style>
+<main>
+  <h1>{{name}}</h1>
+  <section class="panel">
+    {{player}}
+    <p id="status" role="status"></p>
+    <div id="seek-panel" hidden>
+      <label for="seek"><span id="seek-label"></span><output id="position" for="seek"></output></label>
+      <input type="range" id="seek" min="0" step="0.1" value="0" aria-labelledby="seek-label">
+    </div>
+    <button type="button" id="copy"></button>
+    <input id="address" readonly hidden>
+  </section>
+</main>
+<script>
+const en = document.documentElement.lang === 'en';
+const text = en ? {
+  loading:'Buffering the first pieces…', ready:'Ready to play', playing:'Playing', paused:'Paused',
+  waiting:'Waiting for the requested pieces…', ended:'Playback finished',
+  error:'Playback stopped. Try reloading or open the stream in another media player.',
+  address:'Copy URL for a media player', copied:'Stream URL copied', select:'Copy the selected address',
+  seek:'Seek while buffering'
+} : {
+  loading:'Буферизация первых кусков…', ready:'Готово к воспроизведению', playing:'Воспроизведение', paused:'На паузе',
+  waiting:'Ожидание запрошенных кусков…', ended:'Воспроизведение завершено',
+  error:'Воспроизведение прервалось. Обновите страницу или откройте поток в другом плеере.',
+  address:'Копировать адрес для медиаплеера', copied:'Адрес потока скопирован', select:'Скопируйте выделенный адрес',
+  seek:'Перемотка во время буферизации'
+};
+const media = document.getElementById('media');
+const status = document.getElementById('status');
+const copy = document.getElementById('copy');
+const seek = document.getElementById('seek');
+const seekPanel = document.getElementById('seek-panel');
+const position = document.getElementById('position');
+const streamUrl = new URL(media.dataset.stream, location.href).href;
+let state = 'loading';
+let pendingSeek = null;
+document.getElementById('seek-label').textContent = text.seek;
+copy.textContent = text.address;
+
+function timeLabel(seconds) {
+  const whole = Math.floor(seconds);
+  const minutes = Math.floor(whole / 60);
+  const hours = Math.floor(minutes / 60);
+  return (hours ? `${hours}:${String(minutes % 60).padStart(2, '0')}` : String(minutes)) + ':' + String(whole % 60).padStart(2, '0');
+}
+function showPosition(seconds) {
+  position.value = `${timeLabel(seconds)} / ${timeLabel(media.duration)}`;
+  seek.setAttribute('aria-valuetext', timeLabel(seconds));
+}
+function syncSeek() {
+  const waiting = state === 'waiting' || state === 'loading' || (state === 'paused' && media.readyState < 3);
+  const visible = waiting && Number.isFinite(media.duration) && media.duration > 0 && media.seekable.length > 0;
+  const opening = seekPanel.hidden && visible;
+  seekPanel.hidden = !visible;
+  if (visible) {
+    seek.max = media.duration;
+    if (opening || document.activeElement !== seek) seek.value = media.currentTime;
+    showPosition(seek.valueAsNumber);
+  }
+}
+function showState(next) {
+  state = next;
+  status.textContent = text[next];
+  syncSeek();
+}
+seek.addEventListener('input', () => showPosition(seek.valueAsNumber));
+seek.addEventListener('change', () => {
+  const target = seek.valueAsNumber;
+  if (!Number.isFinite(target) || !Number.isFinite(media.duration)) return;
+  const seconds = Math.min(media.duration, target);
+  for (let range = 0; range < media.buffered.length; range++) {
+    if (media.buffered.start(range) <= seconds && seconds <= media.buffered.end(range)) {
+      pendingSeek = null;
+      media.currentTime = seconds;
+      return;
+    }
+  }
+  pendingSeek = {seconds, resume: pendingSeek ? pendingSeek.resume : !media.paused};
+  // Cancel the stalled read before the browser opens the byte range for the new position.
+  showState('waiting');
+  media.load();
+});
+media.addEventListener('loadedmetadata', () => {
+  if (pendingSeek) {
+    media.currentTime = Math.min(media.duration, pendingSeek.seconds);
+    if (!media.seeking) finishSeek();
+  }
+  syncSeek();
+});
+media.addEventListener('durationchange', syncSeek);
+for (const [event, state] of [['canplay', 'ready'], ['playing', 'playing'], ['waiting', 'waiting'],
+                              ['seeking', 'waiting'], ['pause', 'paused'], ['ended', 'ended'], ['error', 'error']]) {
+  media.addEventListener(event, () => {
+    if (event === 'error') pendingSeek = null;
+    if (pendingSeek && (event === 'pause' || event === 'canplay')) return;
+    if (event !== 'canplay' || media.paused) showState(state);
+  });
+}
+media.addEventListener('stalled', () => { if (media.readyState < 3) showState('waiting'); });
+function finishSeek() {
+  const resume = pendingSeek?.resume;
+  pendingSeek = null;
+  if (resume) media.play().catch(() => { if (!pendingSeek && media.paused) showState('paused'); });
+  else if (media.readyState >= 3) showState(media.paused ? 'paused' : 'playing');
+}
+media.addEventListener('seeked', finishSeek);
+showState(media.error ? 'error' : media.readyState >= 3 ? 'ready' : 'loading');
+copy.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(streamUrl);
+    copy.textContent = text.copied;
+  } catch {
+    const address = document.getElementById('address');
+    address.hidden = false;
+    address.setAttribute('aria-label', text.address);
+    address.value = streamUrl;
+    address.select();
+    copy.textContent = text.select;
+  }
+};
+</script>
+</html>
