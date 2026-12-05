@@ -1,6 +1,7 @@
 import os
 import platform
 import shutil
+import ssl
 import subprocess
 import sys
 from importlib.metadata import distribution
@@ -63,6 +64,10 @@ def build(version: str) -> Path:
             command.extend(("--add-data", f"{ROOT / 'mrtor' / page};mrtor"))
         command.extend(("--add-data", f"{ROOT / 'mrtor' / 'plugin_host.py'};mrtor"))
         command.extend(("--add-data", f"{ROOT / 'mrtor' / 'release-repository.txt'};mrtor"))
+        # The Codex Python runtime loads its certificate distrust list beside ssl.py.
+        rejected_certificates = Path(ssl.__file__).with_name("codex-rejected-cas.pem")
+        if rejected_certificates.is_file():
+            command.extend(("--add-data", f"{rejected_certificates};."))
         for module in PLUGIN_MODULES:
             command.extend(("--hidden-import", module))
         shiboken = distribution("shiboken6").locate_file("shiboken6")
@@ -85,6 +90,11 @@ def build(version: str) -> Path:
         missing = required - names
         if missing or not any(path.parent.name == "libtorrent" and path.suffix == ".pyd" for path in files):
             raise RuntimeError(f"В сборке отсутствуют необходимые компоненты: {sorted(missing)}")
+        probe_env = {key: value for key, value in env.items() if key != "SSLKEYLOGFILE"}
+        probe = subprocess.run([str(bundle / "MrTor.exe"), "--mrtor-update-probe", version],
+                               cwd=bundle, env=probe_env, timeout=20)
+        if probe.returncode:
+            raise RuntimeError(f"Собранный MrTor не прошёл проверку запуска и TLS ({probe.returncode})")
 
         staged_archive = work / archive.name
         with ZipFile(staged_archive, "w", ZIP_DEFLATED, compresslevel=6) as output:

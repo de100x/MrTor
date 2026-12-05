@@ -1,6 +1,7 @@
 import argparse
 import hashlib
 import json
+import ssl
 import sys
 from pathlib import Path
 
@@ -118,7 +119,13 @@ def main(argv=None):
             return apply_update(*args[1:])
         if len(args) == 2 and args[0] == "--mrtor-update-probe":
             app = QApplication([sys.argv[0]])
-            return int(args[1] != __version__ or not app.platformName())
+            if args[1] != __version__ or not app.platformName():
+                return 1
+            try:
+                ssl.create_default_context()
+            except OSError:
+                return 3
+            return 0
     if len(args) == 3 and args[0] == "--mrtor-plugin-worker":
         from .plugin_host import main as plugin_main
 
