@@ -1,33 +1,56 @@
 from hashlib import sha256
 from io import BytesIO
+import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from zipfile import ZipFile
 
-from mrtor.updates import Release, _extract, _install, backup_profile, parse_release, stage_release
+from mrtor.updates import MAX_MANIFEST, UPDATE_MANIFEST, Release, _extract, _install, backup_profile, check_release, parse_manifest, stage_release
 
 
 class PortableUpdateTests(unittest.TestCase):
     repo = "de100x/MrTor"
     base = "https://github.com/de100x/MrTor/releases"
 
-    def test_selects_stable_newer_release_with_verified_asset(self):
+    def test_selects_newer_release_with_verifiable_archive(self):
         filename = "MrTor-1.10.0-Windows-x64-Portable.zip"
-        asset = {"name": filename, "state": "uploaded", "size": 20, "digest": "sha256:" + "a" * 64,
-                 "browser_download_url": f"{self.base}/download/v1.10.0/{filename}"}
-        release = {"tag_name": "v1.10.0", "draft": False, "prerelease": False, "assets": [asset]}
+        manifest = {"version": "1.10.0", "size": 20, "sha256": "a" * 64}
+        result = parse_manifest(manifest, self.repo, "1.9.9")
+        self.assertEqual(result, Release("1.10.0", f"{self.base}/tag/v1.10.0", f"{self.base}/download/v1.10.0/{filename}",
+                                         20, "a" * 64))
+        self.assertIsNone(parse_manifest(manifest, self.repo, "1.10.0"))
+        self.assertIsNone(parse_manifest(manifest, self.repo, "1.11.0"))
+        for invalid in (dict(manifest, sha256=None), dict(manifest, size=True), dict(manifest, version="../1.10.0")):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Некорректные данные"):
+                parse_manifest(invalid, self.repo, "1.0.0")
 
-        result = parse_release(release, self.repo, "1.9.9")
-        self.assertEqual((result.version, result.digest, result.page), ("1.10.0", "a" * 64, f"{self.base}/tag/v1.10.0"))
-        self.assertIsNone(parse_release(release, self.repo, "1.10.0"))
-        self.assertIsNone(parse_release(dict(release, draft=True), self.repo, "1.0.0"))
-        with self.assertRaises(ValueError):
-            parse_release(dict(release, assets=[dict(asset, digest=None)]), self.repo, "1.0.0")
-        with self.assertRaises(ValueError):
-            parse_release(dict(release, assets=[dict(asset, browser_download_url="https://example.org/")]), self.repo, "1.0.0")
+    def test_release_check_uses_public_download_when_rest_api_is_rate_limited(self):
+        manifest = {"version": "2.0.0", "size": 20, "sha256": "a" * 64}
+        url = f"{self.base}/latest/download/{UPDATE_MANIFEST}"
+
+        def github(request, accept):
+            if request.startswith("https://api.github.com/"):
+                raise HTTPError(request, 403, "rate limit exceeded", {}, None)
+            self.assertEqual((request, accept), (url, "application/octet-stream"))
+            return BytesIO(json.dumps(manifest).encode("utf-8"))
+
+        with patch("mrtor.updates._github", side_effect=github) as request:
+            self.assertEqual(check_release(self.repo).version, "2.0.0")
+        request.assert_called_once_with(url, "application/octet-stream")
+
+    def test_check_reports_unavailable_or_invalid_public_metadata(self):
+        for code, expected in ((404, "отсутствует файл"), (403, "ограничил доступ"), (429, "ограничил доступ")):
+            with self.subTest(code=code), patch("mrtor.updates._github", side_effect=HTTPError("", code, "", {}, None)):
+                with self.assertRaisesRegex(ValueError, expected):
+                    check_release(self.repo)
+        for payload, expected in ((b"x" * (MAX_MANIFEST + 1), "слишком велик"), (b"<html>", "Некорректные данные")):
+            with self.subTest(expected=expected), patch("mrtor.updates._github", return_value=BytesIO(payload)):
+                with self.assertRaisesRegex(ValueError, expected):
+                    check_release(self.repo)
 
     def test_rejects_archive_entries_that_can_overwrite_profile_or_escape_stage(self):
         bad_paths = ("MrTor-Portable/Data/mrtor.db", "MrTor-Portable/_internal/../../Data/test",

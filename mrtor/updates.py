@@ -24,11 +24,13 @@ from . import __version__
 
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
 VERSION = re.compile(r"v?(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\Z")
-HOSTS = {"api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
+HOSTS = {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}
 PACKAGE = "MrTor-Portable"
+UPDATE_MANIFEST = "MrTor-update.json"
 INSTALL_ITEMS = ("_internal", "Licenses", "docs", "README.txt", "change.log", "MrTor.exe")
 DIRECTORIES = set(INSTALL_ITEMS[:3])
 MAX_ARCHIVE = 256 * 1024**2
+MAX_MANIFEST = 4096
 MAX_UNPACKED = 768 * 1024**2
 STAGE_PREFIX = ".mrtor-update-"
 STAGE_NAME = re.compile(re.escape(STAGE_PREFIX) + r"[a-z0-9_]{8}\Z")
@@ -57,26 +59,25 @@ def _version(value):
     return tuple(map(int, match.groups())) if match else None
 
 
-def parse_release(document, repository, current=__version__):
+def portable_archive_name(version):
+    return f"MrTor-{version}-Windows-x64-Portable.zip"
+
+
+def parse_manifest(document, repository, current=__version__):
     if not isinstance(document, dict):
-        raise ValueError("Некорректный ответ GitHub.")
-    tag = document.get("tag_name")
-    version = _version(tag)
-    if not version or version <= _version(current) or document.get("draft") or document.get("prerelease"):
+        raise ValueError("Некорректные данные об обновлении MrTor.")
+    version = _version(document.get("version"))
+    size, digest = document.get("size"), document.get("sha256")
+    if (version is None or type(size) is not int or not 0 < size <= MAX_ARCHIVE or
+            not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ValueError("Некорректные данные об обновлении MrTor.")
+    if version <= _version(current):
         return None
+
     number = ".".join(map(str, version))
-    name = f"MrTor-{number}-Windows-x64-Portable.zip"
+    tag = f"v{number}"
     base = f"https://github.com/{repository}/releases"
-    asset_url = f"{base}/download/{tag}/{name}"
-    assets = document.get("assets")
-    for asset in assets if isinstance(assets, list) else ():
-        if isinstance(asset, dict) and asset.get("name") == name and asset.get("state") == "uploaded":
-            size, digest = asset.get("size"), asset.get("digest", "")
-            if (asset.get("browser_download_url") != asset_url or type(size) is not int or not 0 < size <= MAX_ARCHIVE
-                    or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)):
-                break
-            return Release(number, f"{base}/tag/{tag}", asset_url, size, digest[7:])
-    raise ValueError("В релизе отсутствует проверяемый архив MrTor Portable.")
+    return Release(number, f"{base}/tag/{tag}", f"{base}/download/{tag}/{portable_archive_name(number)}", size, digest)
 
 
 def _trusted(url):
@@ -102,15 +103,22 @@ def check_release(repository):
     if not REPOSITORY.fullmatch(repository):
         raise ValueError("Репозиторий обновлений GitHub не настроен.")
     try:
-        with _github(f"https://api.github.com/repos/{repository}/releases/latest", "application/vnd.github+json") as response:
-            raw = response.read(1024**2 + 1)
+        url = f"https://github.com/{repository}/releases/latest/download/{UPDATE_MANIFEST}"
+        with _github(url, "application/octet-stream") as response:
+            raw = response.read(MAX_MANIFEST + 1)
     except HTTPError as exc:
         if exc.code == 404:
-            raise ValueError("GitHub не нашёл опубликованный релиз в настроенном репозитории.") from exc
+            raise ValueError("В последнем релизе GitHub отсутствует файл сведений об обновлении MrTor.") from exc
+        if exc.code in (403, 429):
+            raise ValueError("GitHub временно ограничил доступ к файлам релиза. Повторите проверку позже.") from exc
         raise
-    if len(raw) > 1024**2:
-        raise ValueError("Ответ GitHub слишком велик.")
-    return parse_release(json.loads(raw), repository)
+    if len(raw) > MAX_MANIFEST:
+        raise ValueError("Файл сведений об обновлении MrTor слишком велик.")
+    try:
+        document = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Некорректные данные об обновлении MrTor.") from exc
+    return parse_manifest(document, repository)
 
 
 def _extract(archive, target):

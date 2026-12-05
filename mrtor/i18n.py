@@ -368,12 +368,14 @@ ENGLISH = {
         "Torrent state could not be fully saved. The update was deferred.",
     "Обновление прервано. {0}": "The update was interrupted. {0}",
     "MrTor обновлён. Состояние раздач восстановлено.": "MrTor was updated. Torrent state was restored.",
-    "В релизе отсутствует проверяемый архив MrTor Portable.": "The release has no verifiable MrTor Portable archive.",
     "Адрес обновления не принадлежит GitHub.": "The update address is outside GitHub.",
     "Репозиторий обновлений GitHub не настроен.": "The GitHub update repository is not configured.",
-    "GitHub не нашёл опубликованный релиз в настроенном репозитории.": "GitHub found no published release in the repository.",
-    "Некорректный ответ GitHub.": "Invalid response from GitHub.",
-    "Ответ GitHub слишком велик.": "The GitHub response is too large.",
+    "В последнем релизе GitHub отсутствует файл сведений об обновлении MrTor.":
+        "The latest GitHub release is missing the MrTor update manifest.",
+    "GitHub временно ограничил доступ к файлам релиза. Повторите проверку позже.":
+        "GitHub temporarily restricted access to release files. Check again later.",
+    "Некорректные данные об обновлении MrTor.": "Invalid MrTor update metadata.",
+    "Файл сведений об обновлении MrTor слишком велик.": "The MrTor update manifest is too large.",
     "Архив обновления слишком велик.": "The update archive is too large.",
     "Недопустимый путь в архиве обновления.": "Invalid path in the update archive.",
     "В архиве отсутствуют обязательные файлы MrTor Portable.": "The archive is missing required MrTor Portable files.",

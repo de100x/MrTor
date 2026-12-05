@@ -1,3 +1,5 @@
+from hashlib import file_digest
+import json
 import os
 import platform
 import shutil
@@ -45,11 +47,13 @@ def license_files():
 
 
 def build(version: str) -> Path:
+    from mrtor.updates import UPDATE_MANIFEST, portable_archive_name
+
     cache = ROOT / ".runtime"
     cache.mkdir(exist_ok=True)
     out = ROOT / "dist"
     out.mkdir(exist_ok=True)
-    archive = out / f"MrTor-{version}-Windows-x64-Portable.zip"
+    archive = out / portable_archive_name(version)
     folder = "MrTor-Portable"
 
     with TemporaryDirectory(prefix="portable-build-", dir=cache) as staging:
@@ -109,14 +113,20 @@ def build(version: str) -> Path:
         with ZipFile(staged_archive) as output:
             if member := output.testzip():
                 raise RuntimeError(f"Ошибка контрольной суммы в архиве: {member}")
-        with NamedTemporaryFile(dir=out, prefix="mrtor-", suffix=".tmp", delete=False) as output:
-            distributable = Path(output.name)
-        try:
-            # Create the release file in dist so it inherits that directory's Windows permissions.
-            shutil.copyfile(staged_archive, distributable)
-            distributable.replace(archive)
-        finally:
-            distributable.unlink(missing_ok=True)
+        with staged_archive.open("rb") as source:
+            manifest = {"version": version, "size": staged_archive.stat().st_size,
+                        "sha256": file_digest(source, "sha256").hexdigest()}
+        staged_manifest = work / UPDATE_MANIFEST
+        staged_manifest.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+        for source, target in ((staged_archive, archive), (staged_manifest, out / UPDATE_MANIFEST)):
+            # Create each release file in dist so it inherits that directory's Windows permissions.
+            with NamedTemporaryFile(dir=out, prefix="mrtor-", suffix=".tmp", delete=False) as output:
+                distributable = Path(output.name)
+            try:
+                shutil.copyfile(source, distributable)
+                distributable.replace(target)
+            finally:
+                distributable.unlink(missing_ok=True)
     return archive
 
 
