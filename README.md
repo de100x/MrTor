@@ -3,6 +3,7 @@
 [![Release](https://img.shields.io/github/v/release/de100x/MrTor)](https://github.com/de100x/MrTor/releases/latest)
 [![License](https://img.shields.io/github/license/de100x/MrTor)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/de100x/MrTor)](https://github.com/de100x/MrTor/stargazers)
+[![Windows tests](https://github.com/de100x/MrTor/actions/workflows/tests.yml/badge.svg)](https://github.com/de100x/MrTor/actions/workflows/tests.yml)
 
 MrTor is a portable BitTorrent client for Windows that lets you move unfinished downloads with their progress, priorities and manual pauses.
 
@@ -71,6 +72,8 @@ python3.12 -m venv .venv
 For a Windows portable build, install requirements-build.txt in the virtual environment and run `python tools/build_portable.py`. Publish the ZIP and MrTor-update.json from the same build together.
 
 ## Roadmap and feedback
+
+New to the project? [Pick a good first issue](https://github.com/de100x/MrTor/contribute) to help with documentation or tests.
 
 Current testing priorities include moving downloads across physical PCs, importing profiles from different client versions and checking incoming connections on public IPv4 and CGNAT networks. [Architecture and test notes](docs/architecture.md)
 

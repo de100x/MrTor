@@ -508,6 +508,18 @@ class ClientTest(unittest.TestCase):
             return pieces if pieces >= 8 else None
 
         before = wait_until(partial)
+        # Live piece counts can include writes still queued on a slower disk.
+        # Establish a durable checkpoint before testing restart and recovery.
+        def persisted():
+            dest.read_alerts()
+            record = dest.records[key]
+            if record.resume and sum(lt.read_resume_data(record.resume).have_pieces) >= before:
+                return True
+            if key not in dest.pending_resume:
+                dest.request_resume(key, flush=True)
+            return False
+
+        wait_until(persisted)
         self.close_engines()
         restored = self.open_engine("dest-profile")
         self.assertEqual(restored.settings.down, 192)
