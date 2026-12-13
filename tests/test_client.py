@@ -176,13 +176,18 @@ class ClientTest(unittest.TestCase):
         client.update()
         endpoint = "127.0.0.1", client.session.listen_port()
         handshake_peer.connect_peer(endpoint)
-        wait_until(lambda: any(peer.flags & lt.peer_info.plaintext_encrypted for peer in handle.get_peer_info())
-                   and handle.status().total_wanted_done > 0)
-        checked = handle.status().total_wanted_done
+        # A disconnected peer may leave an incomplete block. Only verified
+        # pieces must survive the switch to an encrypted connection.
+        def verified_pieces():
+            pieces = handle.status(lt.torrent_handle.query_pieces).pieces
+            return {index for index, present in enumerate(pieces) if present}
+
+        checked = wait_until(lambda: any(peer.flags & lt.peer_info.plaintext_encrypted
+                                         for peer in handle.get_peer_info()) and verified_pieces())
         client.apply(replace(client.settings, encryption=int(lt.enc_policy.forced)))
         self.assertEqual(client.session.get_settings()["allowed_enc_level"], int(lt.enc_level.rc4))
         wait_until(lambda: not handle.get_peer_info())
-        self.assertGreaterEqual(handle.status().total_wanted_done, checked)
+        self.assertTrue(checked.issubset(verified_pieces()))
         self.assertTrue(client.records[paused].stopped)
 
         rc4_peer = seeder("rc4-peer", "127.0.0.2", lt.enc_level.rc4, 192)
