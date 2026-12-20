@@ -172,7 +172,10 @@ class ClientTest(unittest.TestCase):
         source.write_bytes(torrent(self.seed_path, "two.bin", length=90)[0])
         engine.scan_sources()
         self.assertTrue(engine.update()[0].source_change)
+        stamp = source.stat().st_mtime_ns
         source.write_bytes(initial)
+        import os
+        os.utime(source, ns=(stamp, stamp))
         engine.scan_sources()
         self.assertFalse(engine.update()[0].source_change)
         self.assertTrue(engine.records[key].stopped)

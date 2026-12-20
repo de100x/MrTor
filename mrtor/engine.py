@@ -1436,13 +1436,17 @@ class Engine(RevisionSupport):
         return True
 
     def scan_sources(self):
+        now = monotonic()
         for key, path in self.source_paths.items():
             try:
                 stat = path.stat()
                 signature = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-                if self.source_stats.get(key) != signature:
+                previous, deadline = self.source_stats.get(key, (None, 0))
+                # Windows can coalesce timestamps on consecutive same-size writes.
+                # Confirm each observed change once, then periodically revalidate.
+                if previous != signature or now >= deadline:
                     self.compare_source(key, path)
-                    self.source_stats[key] = signature
+                    self.source_stats[key] = (signature, now + 60 if previous == signature else now)
             except (OSError, ValueError, RuntimeError, KeyError):
                 # A writer may still be replacing the file. Keep the last valid result.
                 self.source_stats.pop(key, None)
