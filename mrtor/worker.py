@@ -22,6 +22,8 @@ class Worker(QObject):
     notification = Signal(str)
     settings_changed = Signal(object)
     copied_magnet = Signal(str)
+    differences = Signal(object)
+    diagnostics = Signal(object)
     imported_library = Signal(object)
     migration_finished = Signal(object)
     space_checked = Signal(object, object, str)
@@ -235,7 +237,7 @@ class Worker(QObject):
             return
         engine = self.engine
         if name == "update_preflight":
-            busy = (self.creation_job or self.migration_job or engine.merge_job or engine.file_deletions
+            busy = (engine.scans or self.creation_job or self.migration_job or engine.merge_job or engine.file_deletions
                     or engine.renaming or engine.moves_in_progress)
             self.update_allowed.emit(not busy)
             if not busy:
@@ -274,6 +276,23 @@ class Worker(QObject):
                         display = (".torrent" if isinstance(source, bytes)
                                    else "magnet" if source.startswith("magnet:") else Path(source).name)
                         self.notification.emit(f"Не удалось добавить {display}. {exc}")
+            elif name == "differences":
+                self.differences.emit(engine.differences(payload))
+            elif name == "update_revision":
+                engine.update_revision(*payload)
+            elif name == "diagnostics":
+                session = engine.session
+                self.diagnostics.emit((session.is_listening(), session.listen_port(),
+                                       session.status().has_incoming_connections,
+                                       engine.settings.listen_ipv6, engine.listen_error, engine.quota_paused,
+                                       engine.settings.port, engine.quota_usage, engine.settings.daily_mib,
+                                       engine.settings.monthly_mib))
+            elif name == "compare_source":
+                key, path = payload
+                if key in engine.records:
+                    changed = engine.compare_source(key, Path(path))
+                    engine.track_source(key, Path(path))
+                    self.notification.emit("Состав раздачи изменился" if changed else "Состав раздачи совпадает")
             elif name == "change":
                 action, keys, value = payload
                 for key in keys:

@@ -48,6 +48,9 @@ class Storage:
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS feed_origin (
+                feed TEXT, item TEXT, key TEXT, candidate BLOB, PRIMARY KEY(feed,item));
+            CREATE TABLE IF NOT EXISTS torrent_sources (key TEXT PRIMARY KEY, path TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS transfers (
                 key TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL,
                 source_type TEXT NOT NULL, source BLOB NOT NULL,
@@ -157,7 +160,7 @@ class Storage:
             records.append(Transfer(**values))
         return records
 
-    def insert(self, record: Transfer):
+    def insert(self, record: Transfer, replacing=None):
         with self.db:
             self.db.execute("""INSERT INTO transfers (key, name, path, source_type, source, category, tags,
                 stopped, position, resume, moved, move_target, preallocate, pending_metadata, priority, sequential, completion)
@@ -168,6 +171,12 @@ class Storage:
                 record.preallocate, record.pending_metadata, record.priority, record.sequential,
                 json.dumps(asdict(record.completion), ensure_ascii=False),
             ))
+
+            if replacing:
+                self.db.execute("UPDATE torrent_sources SET key=? WHERE key=?", (record.key, replacing))
+                self.db.execute("UPDATE feed_origin SET key=?, candidate=NULL WHERE key=?", (record.key, replacing))
+                self.db.execute("UPDATE history SET transfer=? WHERE transfer=?", (record.key, replacing))
+                self.db.execute("DELETE FROM transfers WHERE key=?", (replacing,))
 
     def update(self, record: Transfer):
         with self.db:
@@ -193,8 +202,18 @@ class Storage:
         for index, item in enumerate(records):
             item.position = index
 
+    def source_paths(self):
+        return {key: Path(self._decode_path(path)) for key, path in
+                self.db.execute("SELECT key,torrent_sources.path FROM torrent_sources JOIN transfers USING(key)")}
+
+    def track_source(self, key, path):
+        with self.db:
+            self.db.execute("REPLACE INTO torrent_sources VALUES (?,?)", (key, self.encode_path(str(path))))
+
     def remove(self, key: str):
         with self.db:
+            self.db.execute("DELETE FROM feed_origin WHERE key=?", (key,))
+            self.db.execute("DELETE FROM torrent_sources WHERE key=?", (key,))
             self.db.execute("DELETE FROM transfers WHERE key=?", (key,))
 
     def event(self, key: str, message: str):

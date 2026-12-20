@@ -6,7 +6,7 @@ from .i18n import language, tr, translate_message
 from .theme import tone
 
 
-COLUMNS = ("Название", "Статус", "Прогресс", "Размер", "Скачивание", "Отдача", "Пиры")
+COLUMNS = ("Название", "Статус", "Прогресс", "Размер", "Скачивание", "Отдача", "Пиры", "Осталось")
 STATES = {
     "metadata": ("Метаданные", "blue", "blue_bg"),
     "checking": ("Проверка", "violet", "violet_bg"),
@@ -76,6 +76,10 @@ class TransferModel(QAbstractTableModel):
         if role == self.RowRole:
             return row
         if role == Qt.ItemDataRole.ToolTipRole:
+            if column == 0 and row.source_change:
+                count, size, new_count, new_size = row.source_change
+                return row.name + "\n" + tr("Состав раздачи изменился") + "\n" + tr(
+                    "Файлов {0} → {1} · байт {2} → {3}", count, new_count, size, new_size)
             if column == 6:
                 return tr('Подключено пиров · {0}\nИз них сидов · {1}', row.peers, row.seeds)
             return translate_message(row.error) if column == 1 and row.error else row.name if column == 0 else None
@@ -83,7 +87,8 @@ class TransferModel(QAbstractTableModel):
             return (row.name, tr("Суперсид" if row.state == "seeding" and row.super_seeding else STATES[row.state][0]),
                     f"{row.progress:.0%}",
                     size_text(row.size) if row.size else "—", speed_text(row.down), speed_text(row.up),
-                    f"{row.peers}" if row.peers else "—")[column]
+                    f"{row.peers}" if row.peers else "—",
+                    f"{row.eta//3600:02}:{row.eta//60%60:02}:{row.eta%60:02}" if row.eta else "—")[column]
         return None
 
 
@@ -105,12 +110,18 @@ class TransferDelegate(QStyledItemDelegate):
         interior = QRectF(rect.adjusted(10, 0, -9, 0))
         fm = option.fontMetrics
         if column == 0:
-            painter.setPen(QColor(tone("text")))
+            if row.source_change and not selected:
+                painter.fillRect(rect.adjusted(0, 0, 0, -1), QColor(tone("amber_bg")))
+            if row.source_change:
+                painter.fillRect(rect.adjusted(0, 0, 4 - rect.width(), -1), QColor(tone("amber")))
+            painter.setPen(QColor(tone("amber" if row.source_change else "text")))
             label = fm.elidedText(row.name, Qt.TextElideMode.ElideRight, int(interior.width()))
             secondary = " · ".join(part for part in (row.category, ", ".join(row.tags)) if part)
+            if row.source_change:
+                secondary = tr("Неактуальна") + (" · " + secondary if secondary else "")
             if secondary:
                 painter.drawText(interior.adjusted(0, 4, 0, -20), Qt.AlignmentFlag.AlignVCenter, label)
-                painter.setPen(QColor(tone("muted")))
+                painter.setPen(QColor(tone("amber" if row.source_change else "muted")))
                 painter.drawText(interior.adjusted(0, 24, 0, -3), Qt.AlignmentFlag.AlignVCenter,
                                  fm.elidedText(secondary, Qt.TextElideMode.ElideRight, int(interior.width())))
             else:

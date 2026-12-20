@@ -83,6 +83,9 @@ class Settings:
     download_path: str = field(default_factory=lambda: str(Path.home() / "Downloads"))
     completed_path: str = ""
     port: int = 51413
+    daily_mib: int = 0
+    monthly_mib: int = 0
+    scan_completed: bool = False
     dht: bool = True
     pex: bool = True
     upnp: bool = True

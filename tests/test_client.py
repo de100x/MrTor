@@ -78,6 +78,106 @@ class ClientTest(unittest.TestCase):
             finally:
                 engine.close()
 
+    def test_rss_revision_reuses_verified_data(self):
+        from mrtor.automation import FeedMatch
+        engine = self.open_engine("rss-revision")
+        hit = FeedMatch("stable", "Sample", "https://example.test/a.torrent", "", str(self.download))
+        feed = "https://example.test/rss"
+        original, payload = torrent(self.seed_path, "same.bin", length=65536)
+        engine._add_feed(feed, hit, original)
+        key = engine.feed_key(feed, hit.identifier)
+        engine.change(key, "pause")
+        (self.download / "same.bin").write_bytes(payload)
+        changed, _ = torrent(self.seed_path, "same.bin", length=98304)
+        engine._add_feed(feed, hit, changed)
+        self.assertEqual(len(engine.records), 1)
+        _, digest, _, text = engine.differences(key)
+        self.assertIn("~ same.bin", text)
+        with self.assertRaises(ValueError):
+            engine.update_revision(key, b"wrong")
+        engine.update_revision(key, digest)
+        new = engine.feed_key(feed, hit.identifier)
+        self.assertNotEqual(key, new)
+        self.assertTrue(engine.records[new].stopped)
+        engine.change(new, "resume")
+        wait_until(lambda: engine.update()[0].progress > .6)
+        self.assertEqual(engine.handles[new].status().total_wanted_done, 65536)
+        self.assertEqual(engine.handles[new].status().total_payload_download, 0)
+        self.close_engines()
+        restored = self.open_engine("rss-revision")
+        self.assertEqual(set(restored.records), {new})
+        self.assertEqual(restored.feed_key(feed, hit.identifier), new)
+
+    def test_completion_scan_and_eta(self):
+        engine = self.open_engine("scan")
+        engine.apply(replace(engine.settings, scan_completed=True))
+        data, _ = torrent(self.seed_path, "own.bin")
+        with patch("mrtor.engine.scan_files", return_value="scan ok") as scan:
+            key, _ = engine.add(data, path=str(self.seed_path))
+            wait_until(lambda: (engine.update(), key in engine.scanned)[1])
+            engine.update()
+            scan.assert_called_once_with(str(self.seed_path), ["own.bin"])
+            self.assertIn("scan ok", self.notices)
+        status = SimpleNamespace(total_wanted=1200, total_wanted_done=200, progress=.16,
+                                 download_payload_rate=100, upload_payload_rate=0, num_peers=1,
+                                 num_seeds=1, is_finished=False)
+        record = engine.records[key]
+        self.assertEqual(engine._row(record, "downloading", status).eta, 10)
+        self.assertEqual(engine._row(record, "stopped", status).eta, 0)
+        self.assertIsInstance(engine.session.status().has_incoming_connections, bool)
+
+    def test_quota_and_page(self):
+        from mrtor.revisions import comment_url
+        self.assertFalse(comment_url("file:///sample https://user:pass@example.test"))
+        engine = self.open_engine("quota")
+        data = lt.bdecode(torrent(self.seed_path, "x.bin")[0])
+        data[b"comment"] = b"Source https://example.test/view?id=3"
+        key, _ = engine.add(lt.bencode(data), path=str(self.download))
+        self.assertEqual(engine.update()[0].page, "https://example.test/view?id=3")
+        engine.apply(replace(engine.settings, daily_mib=1))
+        engine.store.record_traffic(datetime.now().date().isoformat(), 524288, 524288, 1)
+        engine.update()
+        self.assertTrue(engine.quota_paused)
+        self.assertNotIn(key, engine.active)
+        self.assertFalse(engine.records[key].stopped)
+        engine.apply(replace(engine.settings, daily_mib=0, monthly_mib=1))
+        engine.update()
+        self.assertTrue(engine.quota_paused)
+        engine.apply(replace(engine.settings, monthly_mib=0))
+        engine.update()
+        self.assertIn(key, engine.active)
+
+    def test_source_revision(self):
+        source = self.root / "sample.torrent"
+        initial = torrent(self.seed_path, "one.bin", length=90)[0]
+        source.write_bytes(initial)
+        engine = self.open_engine("revision")
+        key, _ = engine.add(str(source), path=str(self.download), stopped=True)
+        engine.scan_sources()
+        self.assertFalse(engine.update()[0].source_change)
+        source.write_bytes(torrent(self.seed_path, "one.bin", length=120)[0])
+        self.close_engines()
+        engine = self.open_engine("revision")
+        engine.scan_watches()
+        self.assertEqual(engine.update()[0].source_change, (1, 90, 1, 120))
+        source.write_bytes(b"partial")
+        engine.scan_sources()
+        self.assertEqual(engine.update()[0].source_change, (1, 90, 1, 120))
+        info = lt.bdecode(initial)
+        del info[b"info"][b"length"]
+        info[b"info"][b"files"] = [{b"path": [name], b"length": 45} for name in (b"a", b"b")]
+        source.write_bytes(lt.bencode(info))
+        engine.scan_sources()
+        self.assertEqual(engine.update()[0].source_change, (1, 90, 2, 90))
+        source.write_bytes(torrent(self.seed_path, "two.bin", length=90)[0])
+        engine.scan_sources()
+        self.assertTrue(engine.update()[0].source_change)
+        source.write_bytes(initial)
+        engine.scan_sources()
+        self.assertFalse(engine.update()[0].source_change)
+        self.assertTrue(engine.records[key].stopped)
+        self.assertEqual(engine.records[key].source, initial)
+
     def transfer(self, flags):
         payload, expected = torrent(self.seed_path, "archive.bin", flags)
         seed = self.open_engine("seed-profile")

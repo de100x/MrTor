@@ -26,6 +26,7 @@ class FeedMatch:
     path: str
     finish_folder: str = ""
     finish_name: str = ""
+    revision: str = ""
 
 
 def read_torrent(path: Path) -> bytes:
@@ -108,7 +109,8 @@ def parse_feed(data: bytes, base: str, rules: list[Rule]) -> list[FeedMatch]:
                 continue
             if exclude and exclude.search(title, timeout=0.025):
                 continue
-            results.append(FeedMatch(item_id, title, link, rule.category, rule.path, rule.finish_folder, rule.finish_name))
+            results.append(FeedMatch(item_id, title, link, rule.category, rule.path, rule.finish_folder, rule.finish_name,
+                                     fields.get("updated") or fields.get("pubdate", "")))
             break
     return results
 

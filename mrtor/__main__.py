@@ -191,6 +191,8 @@ def main(argv=None):
     worker.snapshot.connect(window.snapshot)
     worker.details.connect(window.show_details)
     worker.copied_magnet.connect(window.copy_magnet)
+    worker.differences.connect(window.show_differences)
+    worker.diagnostics.connect(window.show_diagnostics)
     worker.imported_library.connect(window.library_result)
     worker.migration_finished.connect(window.migration_result)
     worker.space_checked.connect(window.space_checked)

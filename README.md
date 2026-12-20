@@ -13,6 +13,12 @@ MrTor is a portable BitTorrent client for Windows that lets you move unfinished 
 
 **Before the move → reopened offline → peer reconnected.** In this local Windows test, MrTor restored 33% before the test peer reconnected. The transfer then reached 78% and finished with a byte-for-byte match. The audio job stayed paused. [Static screenshot](docs/media/mrtor.png)
 
+## What's new in 1.0.4
+
+When a local torrent file or a tracked RSS entry changes, MrTor highlights the torrent in amber. Right-click it to review added, removed and resized files. Confirm the update to recheck the existing data and download only the pieces that still need to be fetched. Removed files stay on disk.
+
+You can also open a source page from torrent metadata, see the estimated time remaining, rearrange columns, set daily and monthly traffic quotas, inspect connection status and enable Microsoft Defender scans on Windows. [Release notes and download](https://github.com/de100x/MrTor/releases/tag/v1.0.4)
+
 ## Quick start on Windows 10 or 11
 
 1. Download the release asset ending in **Windows-x64-Portable.zip**. Extract the entire folder somewhere writable.

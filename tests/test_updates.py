@@ -13,6 +13,17 @@ from mrtor.updates import MAX_MANIFEST, UPDATE_MANIFEST, Release, _extract, _ins
 
 
 class PortableUpdateTests(unittest.TestCase):
+    def test_certificate_time_hint(self):
+        from ssl import SSLCertVerificationError
+        from urllib.error import URLError
+        from mrtor.update_dialog import update_error_text
+        error = SSLCertVerificationError(1, "certificate is not yet valid")
+        error.verify_code = 9
+        self.assertIn("Windows", update_error_text(URLError(error)))
+        self.assertIn("Windows", update_error_text(error))
+        error.verify_code = 20
+        self.assertEqual(update_error_text(error), str(error))
+
     repo = "de100x/MrTor"
     base = "https://github.com/de100x/MrTor/releases"
 

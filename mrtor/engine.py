@@ -1,3 +1,5 @@
+from math import ceil
+from .revisions import source_page, comment_url, scan_files, RevisionSupport
 from collections import Counter, defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -45,6 +47,9 @@ class Row:
     sequential: bool = False
     streaming: bool = False
     super_seeding: bool = False
+    source_change: tuple = ()
+    eta: int = 0
+    page: str = ""
 
 
 @dataclass
@@ -60,7 +65,7 @@ class MergeJob:
     merged: int = 0
 
 
-class Engine:
+class Engine(RevisionSupport):
     def __init__(self, profile: Path, notify: Callable[[str], None], network_overrides=None, *, portable_root=None):
         self.store = Storage(profile, portable_root)
         self.settings = self.store.settings()
@@ -95,12 +100,32 @@ class Engine:
         self.last_resume = monotonic()
         self.next_watch = 0.0
         self.watch_samples = {}
+        self.source_paths = self.store.source_paths()
+        self.source_stats = {}
+        self.source_changes = {}
+        self.pages = {}
+        self.eta_rates = {}
+        self.quota_paused = False
+        self.quota_level = 0
+        self.scans = {}
+        self.scanned = set()
+        self.listen_error = ""
+        self.quota_usage = (0, 0)
+        self.scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mrtor-scan")
         self.executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="mrtor-rss")
         self.feed_due = {}
         self.feed_jobs = {}
         self.feed_errors = {}
         self.item_jobs = {}
+        self.item_checked = {}
+        self.item_cursor = {}
         self.session = self._create_session()
+        for key, data in self.store.db.execute("SELECT key,candidate FROM feed_origin WHERE candidate IS NOT NULL"):
+            if key in self.records:
+                try:
+                    self.compare_data(key, data)
+                except (ValueError, RuntimeError) as exc:
+                    self.notify(str(exc))
         try:
             self.ip_ranges = load_ranges(self.settings.ip_filter_path)
         except (OSError, ValueError) as exc:
@@ -466,6 +491,8 @@ class Engine:
             disk_error = exc
         folder.mkdir(parents=True, exist_ok=True)
         self._insert(record, params)
+        if kind == "torrent" and isinstance(source, str):
+            self.track_source(record.key, Path(source))
         self.store.event(record.key, f"Раздача добавлена. {origin}")
         if disk_error is not None:
             self._record_error(record.key, str(disk_error))
@@ -571,6 +598,12 @@ class Engine:
     def _forget(self, key):
         self.store.remove(key)
         self.records.pop(key)
+        self.source_paths.pop(key, None)
+        self.source_stats.pop(key, None)
+        self.pages.pop(key, None)
+        self.eta_rates.pop(key, None)
+        self.scanned.discard(key)
+        self.source_changes.pop(key, None)
         self.file_paths.pop(key, None)
 
     @staticmethod
@@ -649,6 +682,8 @@ class Engine:
     def change(self, key: str, action: str, value=None):
         record = self.records[key]
         handle = self.handles.get(key)
+        if key in self.scans and action in ("delete_files", "remove_with_files", "remove", "recheck"):
+            raise ValueError("Дождитесь антивирусной проверки")
         if key in self.file_deletions:
             raise ValueError("Дождитесь удаления файлов")
         if action == "merge":
@@ -843,7 +878,7 @@ class Engine:
         desired = set()
         ordered = sorted(self.records.values(), key=lambda record: (
             not self.is_streaming(record.key), -record.priority, record.position))
-        for record in (() if self.network_paused else ordered):
+        for record in (() if self.network_paused or self.quota_paused else ordered):
             key = record.key
             status = states.get(key)
             if status is None or record.stopped or status.errc.value() or record.move_target and key not in self.moves_in_progress:
@@ -916,6 +951,19 @@ class Engine:
             self.complete.add(key)
             self.store.event(key, "Загрузка выбранных файлов завершена")
             self.request_resume(key)
+        if (self.settings.scan_completed and key not in self.scanned and not record.move_target
+                and not record.completion.pending
+                and key not in self.renaming and key not in self.errors and key not in self.scans):
+            handle = self.handles[key]
+            scan_info = handle.torrent_file()
+            files = scan_info.files()
+            priorities = handle.get_file_priorities()
+            paths = [record.completion.renamed.get(i, files.file_path(i)) for i in range(files.num_files())
+                     if priorities[i] and not files.file_flags(i) & (lt.file_storage.flag_pad_file | lt.file_storage.flag_symlink)]
+            self.scans[key] = self.scan_pool.submit(scan_files, record.path, paths)
+            self.store.event(key, "Запущена антивирусная проверка")
+        if key in self.scans:
+            return
         if not status.is_seeding or record.move_target or key in self.errors or key in self.renaming:
             return
         if record.moved:
@@ -1099,6 +1147,7 @@ class Engine:
                     self.playback.receive(alert)
                 continue
             if isinstance(alert, lt.listen_failed_alert):
+                self.listen_error = alert.message()
                 self.notify(f"Не удалось открыть входящий порт. {alert.message()}")
             if not isinstance(alert, (lt.save_resume_data_alert, lt.save_resume_data_failed_alert,
                                       lt.metadata_received_alert, lt.file_prio_alert, lt.file_error_alert,
@@ -1157,13 +1206,15 @@ class Engine:
     def update(self) -> list[Row]:
         self.traffic.poll(self.session)
         self.read_alerts()
+        self.check_quota()
+        self.poll_scans()
         self._apply_speed()
         states = {key: handle.status() for key, handle in self.handles.items()}
         self._apply_queue(states)
         self._poll_merge(states)
         if self.playback is not None:
             key = self.playback.key
-            if self.records[key].stopped or states[key].errc.value():
+            if self.quota_paused or self.records[key].stopped or states[key].errc.value():
                 self.stop_playback()
             else:
                 self.playback.update()
@@ -1186,6 +1237,7 @@ class Engine:
                 self._finished(record, status)
             elif not status.is_finished:
                 self.complete.discard(record.key)
+                self.scanned.discard(record.key)
             super_seeding = self._apply_seed_goal(record, status, tag_rules)
             rows.append(self._row(record, self._state(record, status), status, self.errors.get(record.key, ""),
                                   super_seeding))
@@ -1232,12 +1284,27 @@ class Engine:
 
     def _row(self, record, state, status=None, error="", super_seeding=False):
         selected = status is not None and record.key not in self.awaiting_metadata
+        if record.key not in self.pages:
+            if record.source_type == "torrent":
+                self.pages[record.key] = source_page(record.source)
+            elif selected and status.has_metadata:
+                ti = self.handles[record.key].torrent_file()
+                if ti:
+                    self.pages[record.key] = comment_url(ti.comment())
+        eta = 0
+        if state == "downloading" and status.download_payload_rate > 0:
+            speed = status.download_payload_rate
+            avg = self.eta_rates[record.key] = self.eta_rates.get(record.key, speed) * .8 + speed * .2
+            eta = max(0, ceil((status.total_wanted - status.total_wanted_done) / avg))
+        else:
+            self.eta_rates.pop(record.key, None)
         return Row(record.key, record.name, record.category, tuple(record.tags), state,
                    status.progress if selected else 0, status.total_wanted if selected else 0,
                    status.download_payload_rate if status else 0, status.upload_payload_rate if status else 0,
                    status.num_peers if status else 0, max(0, status.num_seeds) if status else 0,
                    selected and status.is_finished, error,
-                   record.priority, record.sequential, self.is_streaming(record.key), super_seeding)
+                   record.priority, record.sequential, self.is_streaming(record.key), super_seeding,
+                   self.source_changes.get(record.key, ()), eta, self.pages.get(record.key, ""))
 
     def details(self, key, tab):
         record = self.records.get(key)
@@ -1288,6 +1355,8 @@ class Engine:
         handle.set_priority(weight)
 
     def prepare_playback(self, key, index):
+        if self.quota_paused:
+            raise ValueError("Лимит трафика исчерпан. Очередь приостановлена")
         if self.network_paused:
             raise ValueError("Раздачи приостановлены сетевым профилем")
         handle = self.handles.get(key)
@@ -1334,11 +1403,56 @@ class Engine:
     def magnet(self, key):
         return lt.make_magnet_uri(self.handles[key])
 
+    def track_source(self, key, path):
+        path = path.absolute()
+        self.store.track_source(key, path)
+        self.source_paths[key] = path
+        with self.store.db:
+            self.store.db.execute("DELETE FROM feed_origin WHERE key=?", (key,))
+        self.source_stats.pop(key, None)
+
+    @staticmethod
+    def _manifest(info):
+        files = info.orig_files()
+        return sorted((files.file_path(i), files.file_size(i)) for i in range(files.num_files())
+                      if not files.file_flags(i) & lt.file_storage.flag_pad_file)
+
+    def compare_source(self, key, path):
+        return self.compare_data(key, read_torrent(path))
+
+    def compare_data(self, key, data):
+        record = self.records[key]
+        original = (lt.torrent_info(record.source) if record.source_type == "torrent"
+                    else self.handles[key].torrent_file())
+        if not original:
+            raise ValueError("Нет метаданных для проверки расположения файлов")
+        before = self._manifest(original)
+        after = self._manifest(lt.torrent_info(data))
+        if before == after:
+            self.source_changes.pop(key, None)
+            return False
+        self.source_changes[key] = tuple(n for items in (before, after)
+                                         for n in (len(items), sum(size for _, size in items)))
+        return True
+
+    def scan_sources(self):
+        for key, path in self.source_paths.items():
+            try:
+                stat = path.stat()
+                signature = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+                if self.source_stats.get(key) != signature:
+                    self.compare_source(key, path)
+                    self.source_stats[key] = signature
+            except (OSError, ValueError, RuntimeError, KeyError):
+                # A writer may still be replacing the file. Keep the last valid result.
+                self.source_stats.pop(key, None)
+
     def scan_watches(self):
         now = monotonic()
         if now < self.next_watch:
             return
         self.next_watch = now + 2
+        self.scan_sources()
         samples = {}
         for watch in self.settings.watches:
             scope = f"watch:{self.store.encode_path(watch.path)}"
@@ -1364,11 +1478,16 @@ class Engine:
                         samples[sample_key] = previous
                         continue
                     data = read_torrent(path)
+                    if any(original == path.absolute() and key in self.source_changes
+                           for key, original in self.source_paths.items()):
+                        continue
                     digest = sha256(data).hexdigest()
                     if not self.store.seen(scope, digest):
-                        _, added = self.add(data, category=watch.category, origin=f"Папка {watch.path}")
+                        key, added = self.add(data, category=watch.category, origin=f"Папка {watch.path}")
                         self.store.mark(scope, digest)
                         if added:
+                            if not watch.delete_source:
+                                self.track_source(key, path)
                             self.notify(f"Из папки добавлена раздача {path.name}")
                     if watch.delete_source:
                         current = path.stat()
@@ -1391,9 +1510,15 @@ class Engine:
             try:
                 hits = future.result()
                 self.feed_errors.pop(url, None)
-                for hit in hits:
+                # Rotate large feeds so revision checks cannot starve later releases.
+                start = self.item_cursor.get(url, 0) % max(1, len(hits))
+                for offset, hit in enumerate(hits[start:] + hits[:start]):
                     job = (url, hit.identifier)
-                    if job in self.item_jobs or self.store.seen(*job):
+                    last_link, last_revision, last_check = self.item_checked.get(job, ("", "", 0))
+                    if (last_link == hit.link and last_revision == hit.revision and monotonic() - last_check < 60):
+                        continue
+                    if job in self.item_jobs or (self.store.seen(*job) and
+                            (hit.link.startswith("magnet:?") or not self.feed_key(*job))):
                         continue
                     if hit.link.startswith("magnet:?"):
                         try:
@@ -1402,6 +1527,7 @@ class Engine:
                             self._feed_error(url, exc)
                     elif len(self.item_jobs) < 24:
                         self.item_jobs[job] = (hit, self.executor.submit(torrent_from_url, hit.link))
+                        self.item_cursor[url] = start + offset + 1
             except Exception as exc:
                 self._feed_error(url, exc)
         for job, (hit, future) in list(self.item_jobs.items()):
@@ -1411,6 +1537,8 @@ class Engine:
             if job[0] in enabled:
                 try:
                     self._add_feed(job[0], hit, future.result())
+                    if self.feed_key(*job):
+                        self.item_checked[job] = (hit.link, hit.revision, monotonic())
                 except Exception as exc:
                     self._feed_error(job[0], exc)
         now = monotonic()
@@ -1423,8 +1551,22 @@ class Engine:
     def _add_feed(self, url, hit, source):
         feed = next((item.name for item in self.settings.feeds if item.url == url), "")
         completion = Completion(hit.title, feed or urlsplit(url).hostname or "", hit.finish_folder, hit.finish_name)
-        _, added = self.add(source, category=hit.category, path=hit.path, origin=f"RSS · {hit.title}", rss=True,
+        linked = self.feed_key(url, hit.identifier)
+        if linked and isinstance(source, bytes):
+            previous = self.source_changes.get(linked)
+            changed = self.compare_data(linked, source)
+            if changed and not previous:
+                self.notify("Состав раздачи изменился")
+            with self.store.db:
+                self.store.db.execute("UPDATE feed_origin SET candidate=? WHERE feed=? AND item=?",
+                                      (source if changed else None, url, hit.identifier))
+            return
+        key, added = self.add(source, category=hit.category, path=hit.path, origin=f"RSS · {hit.title}", rss=True,
                             completion=completion)
+        if added and isinstance(source, bytes):
+            with self.store.db:
+                self.store.db.execute("INSERT OR REPLACE INTO feed_origin VALUES (?,?,?,NULL)",
+                                      (url, hit.identifier, key))
         self.store.mark(url, hit.identifier)
         if added:
             self.notify(f"Из RSS добавлена раздача {hit.title or hit.link}")
@@ -1443,6 +1585,7 @@ class Engine:
         self.resume_failures.clear()
         self._stop_merge(report=False)
         self.stop_playback()
+        self.scan_pool.shutdown(wait=False, cancel_futures=True)
         self.executor.shutdown(wait=False, cancel_futures=True)
         self.session.pause()
         self.session.post_session_stats()

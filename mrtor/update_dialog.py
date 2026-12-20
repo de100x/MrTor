@@ -1,5 +1,7 @@
 from concurrent.futures import Future
 import shutil
+from ssl import SSLCertVerificationError
+from urllib.error import URLError
 from threading import Thread
 from time import sleep
 
@@ -9,6 +11,13 @@ from PySide6.QtWidgets import QMessageBox
 
 from .i18n import tr, translate_message
 from .updates import STAGE_NAME, channel, check_release, stage_release
+
+
+def update_error_text(exc):
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(reason, SSLCertVerificationError) and getattr(reason, "verify_code", None) == 9:
+        return tr("По часам компьютера срок действия сертификата ещё не начался. Проверьте дату и часовой пояс, синхронизируйте время Windows и повторите попытку.")
+    return translate_message(str(exc))
 
 
 class PortableUpdates(QObject):
@@ -83,7 +92,7 @@ class PortableUpdates(QObject):
             self.window.show_release(self.release.version if self.release else "")
             if manual and not self.window.exiting:
                 QMessageBox.warning(self.window, tr("Обновление MrTor"),
-                                    tr("Не удалось обновить MrTor. {0}", translate_message(str(exc))))
+                                    tr("Не удалось обновить MrTor. {0}", update_error_text(exc)))
             return
         if self.window.exiting:
             if kind == "stage":

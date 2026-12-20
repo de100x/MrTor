@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QItemSelectionModel, QObject, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QSettings, QItemSelectionModel, QObject, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog,
                                QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -324,8 +324,16 @@ class Window(QMainWindow):
         header.setMinimumSectionSize(40)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for index, width in enumerate((116, 99, 86, 100, 77, 58), start=1):
+        for index, width in enumerate((116, 99, 86, 100, 77, 58, 90), start=1):
             header.resizeSection(index, width)
+        self.column_settings = QSettings(str(Path(self.profile) / "columns.ini"), QSettings.Format.IniFormat)
+        header.setSectionsMovable(True)
+        if self.column_settings.contains("layout"):
+            header.restoreState(self.column_settings.value("layout"))
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._column_menu)
+        header.sectionMoved.connect(self._save_columns)
+        header.sectionResized.connect(self._save_columns)
         self.transfers.addWidget(self.table)
         self.empty = QWidget()
         empty = QVBoxLayout(self.empty)
@@ -734,6 +742,66 @@ class Window(QMainWindow):
         if self.selection:
             self.command.emit("change", (name, self.selection.copy(), value))
 
+    def _save_columns(self, *_):
+        self.column_settings.setValue("layout", self.table.horizontalHeader().saveState())
+
+    def _column_menu(self, point):
+        header = self.table.horizontalHeader()
+        menu = QMenu(self)
+        for i in range(1, self.model.columnCount()):
+            action = menu.addAction(self.model.headerData(i, Qt.Orientation.Horizontal))
+            action.setCheckable(True)
+            action.setChecked(not header.isSectionHidden(i))
+            action.toggled.connect(lambda visible, index=i: header.setSectionHidden(index, not visible))
+        menu.exec(header.mapToGlobal(point))
+        self._save_columns()
+
+    def show_diagnostics(self, data):
+        listening, port, incoming, ipv6, error, quota, configured, usage, daily, monthly = data
+        yes = lambda flag: tr("Да") if flag else tr("Нет")
+        lines = [tr("Порт в настройках · {0}", configured),
+                 tr("Локальный порт {0} открыт · {1}", port, yes(listening)),
+                 tr("Запрошено прослушивание IPv6 · {0}", yes(ipv6)),
+                 tr("Входящие соединения за сеанс · {0}", yes(incoming)),
+                 tr("Пауза по лимиту трафика · {0}", yes(quota)),
+                 tr("Доступность из интернета требует проверки из другой сети.")]
+        for label, amount, cap in (("За сутки", usage[0], daily), ("За месяц", usage[1], monthly)):
+            if cap:
+                lines.append(f"{tr(label)} · {size_text(amount)} / {size_text(cap * 1048576)}")
+        if error:
+            lines.append(tr("Последняя ошибка порта") + "\n" + error)
+        QMessageBox.information(self, tr("Диагностика подключения"), "\n".join(lines))
+
+    def show_differences(self, result):
+        key, digest, name, changes = result
+        box = QMessageBox(self)
+        box.setWindowTitle(tr("Изменения раздачи"))
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(name + "\n\n" + tr("Добавлено (+), исключено (−), размер изменён (~). Размеры в байтах.") +
+                    "\n" + "\n".join(changes.splitlines()[:5])[:480])
+        box.setDetailedText(changes)
+        box.setInformativeText(tr("Заменить задачу и проверить файлы? Совпадающие части сохранятся. Изменённые данные могут быть перезаписаны. Исключённые файлы останутся на диске."))
+        apply = box.addButton(tr("Обновить раздачу"), QMessageBox.ButtonRole.AcceptRole)
+        box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Cancel))
+        box.exec()
+        if box.clickedButton() is apply:
+            self.command.emit("update_revision", (key, digest))
+
+    def _open_page(self, url):
+        box = QMessageBox(self)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(tr("Открыть ссылку из метаданных в браузере?") + "\n" + url)
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        if box.exec() == QMessageBox.StandardButton.Yes:
+            QDesktopServices.openUrl(QUrl(url))
+
+    def _compare_source(self):
+        key = self.selection[0]
+        path, _ = QFileDialog.getOpenFileName(self, tr("Сравнить с .torrent…"), "", "BitTorrent (*.torrent)")
+        if path:
+            self.command.emit("compare_source", (key, path))
+
     def _transfer_menu(self, position=None):
         if not self.ready:
             return
@@ -750,6 +818,12 @@ class Window(QMainWindow):
         menu = QMenu(self)
         menu.addAction(tr('Возобновить'), lambda: self._change("resume"))
         menu.addAction(tr('Приостановить'), lambda: self._change("pause"))
+        row = next((r for r in self.rows if len(self.selection) == 1 and self.selection[0] == r.key), None)
+        if row and row.page:
+            menu.addAction(tr("Открыть страницу раздачи"), lambda: self._open_page(row.page))
+        if row and row.source_change:
+            menu.addAction(tr("Изменения раздачи"), lambda: self.command.emit("differences", row.key))
+        menu.addAction(tr("Сравнить с .torrent…"), self._compare_source).setEnabled(len(self.selection) == 1)
         menu.addAction(tr('Перепроверить файлы'), lambda: self._change("recheck"))
         menu.addAction(tr("Докачать из других раздач"), lambda: self._change("merge")).setEnabled(len(self.selection) == 1)
         selected = [row for row in self.rows if row.key in self.selection]
@@ -823,6 +897,8 @@ class Window(QMainWindow):
         menu.exec(self.rss_button.mapToGlobal(self.rss_button.rect().bottomLeft()))
 
     def _fill_speed_menu(self, menu):
+        menu.addAction(tr("Диагностика подключения"), lambda: self.command.emit("diagnostics", None))
+        menu.addSeparator()
         for label, value in ((tr('По расписанию'), None), (tr('Обычные лимиты'), False), (tr('Альтернативные лимиты'), True)):
             menu.addAction(label, lambda checked=False, chosen=value: self.command.emit("speed", chosen))
 

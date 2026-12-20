@@ -75,10 +75,10 @@ class Form:
                 widget.setRange(0, 1000)
                 widget.setDecimals(2)
                 widget.setValue(value)
-            elif kind in ("rate", "count", "minutes", "port", "seed_minutes"):
+            elif kind in ("rate", "count", "minutes", "port", "seed_minutes", "quota"):
                 widget = QSpinBox()
                 widget.setRange(1 if kind in ("port", "minutes") else 0,
-                                {"rate": 2_000_000, "count": 1000, "port": 65535, "minutes": 1440,
+                                {"quota": 2_000_000_000, "rate": 2_000_000, "count": 1000, "port": 65535, "minutes": 1440,
                                  "seed_minutes": 5_256_000}[kind])
                 if kind == "rate":
                     widget.setSuffix(tr(' КиБ/с'))
@@ -327,6 +327,7 @@ class LabelsDialog(QDialog):
 
 
 GENERAL = (Field("download_path", "Папка сохранения по умолчанию", "path"), Field("completed_path", "Папка завершённых", "path"),
+           Field("scan_completed", "Проверять загрузки в Microsoft Defender", "bool"),
            Field("preallocate", "Предварительно выделять место для новых раздач", "bool"),
            Field("theme", "Тема оформления", "theme"), Field("language", "Язык интерфейса", "language"),
            Field("tray", "Сворачивать в трей при закрытии", "bool"),
@@ -337,7 +338,9 @@ CONNECTION = (Field("port", "Входящий порт TCP/UDP", "port"), Field(
               Field("dht", "Поиск пиров через DHT", "bool"),
               Field("pex", "Обмен пирами (PEX)", "bool"), Field("upnp", "Проброс порта через UPnP", "bool"),
               Field("natpmp", "Проброс порта через NAT-PMP", "bool"), Field("encryption", "Шифрование BitTorrent", "encryption"))
-LIMITS = (Field("downloads", "Активные загрузки", "count"), Field("seeds", "Активные раздачи", "count"),
+LIMITS = (Field("daily_mib", "Трафик за сутки, МиБ (0 — без лимита)", "quota"),
+          Field("monthly_mib", "Трафик за месяц, МиБ (0 — без лимита)", "quota"),
+          Field("downloads", "Активные загрузки", "count"), Field("seeds", "Активные раздачи", "count"),
           Field("down", "Скачивание", "rate"), Field("up", "Отдача", "rate"),
           Field("schedule", "Альтернативные лимиты по расписанию", "bool"), Field("start", "Начало ежедневно", "time"),
           Field("end", "Окончание ежедневно", "time"), Field("alt_down", "Альт. скачивание", "rate"), Field("alt_up", "Альт. отдача", "rate"))
@@ -557,7 +560,7 @@ class SettingsDialog(QDialog):
                    tr('Новые раздачи сохраняются в папку по умолчанию, если другой путь не указан при добавлении или в категории.'),
                    portable_downloads=portable_downloads, startup_note=startup_note)
         self._form("connection", tr('Соединение'), CONNECTION, tr('Изменение порта может занять несколько секунд.'))
-        self._form("limits", tr('Очередь и скорость'), LIMITS, tr('Ноль снимает лимит. Расписание использует местное время системы.'))
+        self._form("limits", tr('Очередь и скорость'), LIMITS, tr('Квота учитывает скачивание и отдачу. При достижении лимита очередь ждёт начала новых суток или месяца. Ноль снимает лимит.'))
         web_panel = self._form("web", tr("WebUI и API"), WEB,
                                tr("Для доступа с телефона укажите IP компьютера в локальной сети и разрешите IP телефона или его подсеть. Используйте доверенную сеть, поскольку HTTP передаёт пароль без шифрования."))
         web_form = self.forms[-1]
