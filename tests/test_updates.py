@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from zipfile import ZipFile
 
-from mrtor.updates import MAX_MANIFEST, UPDATE_MANIFEST, Release, _extract, _install, backup_profile, check_release, parse_manifest, stage_release
+from mrtor.updates import MAX_ARCHIVE, MAX_MANIFEST, UPDATE_MANIFEST, Release, _extract, _install, backup_profile, check_release, parse_manifest, stage_release
 
 
 class PortableUpdateTests(unittest.TestCase):
@@ -38,6 +38,20 @@ class PortableUpdateTests(unittest.TestCase):
         for invalid in (dict(manifest, sha256=None), dict(manifest, size=True), dict(manifest, version="../1.10.0")):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "Некорректные данные"):
                 parse_manifest(invalid, self.repo, "1.0.0")
+
+    def test_manifest_size_boundaries(self):
+        valid = {"version": "1.10.0", "size": 20, "sha256": "a" * 64}
+        for size in (-1, 0, MAX_ARCHIVE + 1):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "Некорректные данные"):
+                parse_manifest(dict(valid, size=size), self.repo, "1.9.9")
+        result = parse_manifest(dict(valid, size=MAX_ARCHIVE), self.repo, "1.9.9")
+        self.assertEqual(result.size, MAX_ARCHIVE)
+
+    def test_manifest_digest_must_be_64_lowercase_hex_digits(self):
+        valid = {"version": "1.10.0", "size": 20, "sha256": "a" * 64}
+        for digest in ("a" * 63, "a" * 65, "g" * 64, "A" * 64, ""):
+            with self.subTest(digest=digest), self.assertRaisesRegex(ValueError, "Некорректные данные"):
+                parse_manifest(dict(valid, sha256=digest), self.repo, "1.9.9")
 
     def test_release_check_uses_public_download_when_rest_api_is_rate_limited(self):
         manifest = {"version": "2.0.0", "size": 20, "sha256": "a" * 64}
