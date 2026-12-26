@@ -85,4 +85,10 @@ Current testing priorities include moving downloads across physical PCs, importi
 
 [Share a test result](https://github.com/de100x/MrTor/issues/new) with your OS, MrTor version, steps and expected result. Please omit private tracker URLs, profile files and IP addresses.
 
+## Contributors
+
+Thanks to [@Beehtrix](https://github.com/Beehtrix) for [testing archive size limits and SHA-256 validation in the portable updater](https://github.com/de100x/MrTor/pull/5).
+
+## License and links
+
 MrTor is distributed under the [MIT license](LICENSE). [Third-party notices](portable/THIRD-PARTY.txt) · [Telegram](https://t.me/MrTor_channel)
