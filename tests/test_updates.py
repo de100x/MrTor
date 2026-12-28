@@ -67,6 +67,15 @@ class PortableUpdateTests(unittest.TestCase):
             self.assertEqual(check_release(self.repo).version, "2.0.0")
         request.assert_called_once_with(url, "application/octet-stream")
 
+    def test_invalid_update_repositories_fail_before_any_request(self):
+        invalid_repositories = ("", "/MrTor", "de100x/MrTor/extra", "https://github.com/de100x/MrTor")
+        for repository in invalid_repositories:
+            with self.subTest(repository=repository), patch(
+                    "mrtor.updates._github", side_effect=AssertionError("unexpected update request")) as request:
+                with self.assertRaises(ValueError):
+                    check_release(repository)
+                request.assert_not_called()
+
     def test_check_reports_unavailable_or_invalid_public_metadata(self):
         for code, expected in ((404, "отсутствует файл"), (403, "ограничил доступ"), (429, "ограничил доступ")):
             with self.subTest(code=code), patch("mrtor.updates._github", side_effect=HTTPError("", code, "", {}, None)):
