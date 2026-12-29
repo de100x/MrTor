@@ -3,9 +3,29 @@ import re
 from string import Formatter
 
 
-LANGUAGES = (("ru", "Русский"), ("en", "English"))
+from .translations import TRANSLATIONS as BASE_LANGUAGES
+from .extra_languages import TRANSLATIONS as EXTRA_LANGUAGES
+
+TRANSLATIONS = {**BASE_LANGUAGES, **EXTRA_LANGUAGES}
+
+LANGUAGES = (("ru", "Русский"), ("en", "English"), ("de", "Deutsch"),
+             ("es", "Español"), ("tr", "Türkçe"), ("fr", "Français"),
+             ("pt-BR", "Português (Brasil)"), ("pl", "Polski"), ("it", "Italiano"))
 _language = "ru"
 _qt_translator = None
+
+
+def system_language():
+    from PySide6.QtCore import QLocale
+
+    locale = QLocale.system()
+    for tag in locale.uiLanguages() or [locale.name()]:
+        code = tag.replace("_", "-").split("-")[0].lower()
+        if code == "pt":
+            return "pt-BR"
+        if code in dict(LANGUAGES):
+            return code
+    return "en"
 
 
 def language():
@@ -17,19 +37,29 @@ def set_language(value):
 
     global _language, _qt_translator
     app = QCoreApplication.instance()
+    _language = value if value in dict(LANGUAGES) else "en"
+    if app is None:
+        _qt_translator = None
+        return
     if _qt_translator is not None:
         app.removeTranslator(_qt_translator)
         _qt_translator = None
-    _language = value
-    if value == "ru":
+    if _language != "en":
         translator = QTranslator(app)
-        if translator.load("qtbase_ru", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        if translator.load("qtbase_" + value.replace("-", "_"), QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
             app.installTranslator(translator)
             _qt_translator = translator
 
 
+def localized(text, code):
+    if code == "ru":
+        return text
+    english = ENGLISH.get(text, text)
+    return TRANSLATIONS.get(code, {}).get(english, english)
+
+
 def tr(text, *values):
-    translated = ENGLISH.get(text, text) if _language == "en" else text
+    translated = localized(text, _language)
     return translated.format(*values) if values else translated
 
 
@@ -45,10 +75,10 @@ def _message_patterns():
 
 
 def translate_message(message):
-    if _language != "en" or not message:
+    if _language == "ru" or not message:
         return message
     if message in ENGLISH:
-        return ENGLISH[message]
+        return tr(message)
     for pattern, text in _message_patterns():
         if match := pattern.fullmatch(message):
             return tr(text, *match.groups())
@@ -56,6 +86,9 @@ def translate_message(message):
 
 
 ENGLISH = {
+    "Поисковый запрос перенаправлен на другой сервер": "Search request redirected to another server",
+    "Неверный диапазон воспроизведения": "Invalid playback range",
+    "Формат": "Format", "Автоматически": "Automatic",
     "Порт в настройках · {0}": "Configured port · {0}", "За сутки": "Today", "За месяц": "This month",
     "Квота учитывает скачивание и отдачу. При достижении лимита очередь ждёт начала новых суток или месяца. Ноль снимает лимит.": "Quotas include downloads and uploads. The queue pauses until the next day or month. Zero disables a limit.",
     "Проверять загрузки в Microsoft Defender": "Scan completed downloads with Microsoft Defender",

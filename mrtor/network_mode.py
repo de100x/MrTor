@@ -25,7 +25,7 @@ $limited = $false
 $tunnel = $false
 if ($p) {
     $cost = $p.GetConnectionCost()
-    $limited = $cost.NetworkCostType.ToString() -in @('Fixed','Variable') -or $cost.Roaming -or $cost.OverDataLimit
+    $limited = $p.IsWwanConnectionProfile -or $cost.NetworkCostType.ToString() -in @('Fixed','Variable') -or $cost.Roaming -or $cost.OverDataLimit
     $tunnel = $p.NetworkAdapter.IanaInterfaceType -in @(23,131)
 }
 try {
@@ -65,9 +65,11 @@ def detect_connection():
     return None
 
 
-def speed_policy(settings, connection, manual_alt):
+def speed_policy(settings, connection, manual_alt, now=None, activity=(False, False)):
+    from datetime import datetime
+    now = now or datetime.now()
     mode = settings.network_mode
-    alternate = settings.scheduled_now() if manual_alt is None else manual_alt
+    alternate = settings.scheduled_now(now) if manual_alt is None else manual_alt
     if mode in ("home", "night"):
         alternate = mode == "night"
     down, up = ((settings.alt_down, settings.alt_up) if alternate else (settings.down, settings.up))
@@ -77,9 +79,16 @@ def speed_policy(settings, connection, manual_alt):
     paused = False
     if mode == "auto" and connection is None:
         return alternate, down, up, "unknown", True
+    if settings.week_enabled and manual_alt is None:
+        slots = [slot for slot in settings.week_slots if slot.matches(now)]
+        if slots:
+            label = "weekly"
+            paused = any(s.pause for s in slots)
+            down = min((s.down for s in slots if s.down > 0), default=0)
+            up = min((s.up for s in slots if s.up > 0), default=0)
     if metered:
         label = "metered"
-        paused = settings.metered_pause
+        paused = paused or settings.metered_pause
         down = min(filter(None, (down, settings.metered_down)), default=0)
         up = min(filter(None, (up, settings.metered_up)), default=0)
     if vpn:
@@ -87,4 +96,15 @@ def speed_policy(settings, connection, manual_alt):
         paused = paused or settings.vpn_pause
         down = min(filter(None, (down, settings.vpn_down)), default=0)
         up = min(filter(None, (up, settings.vpn_up)), default=0)
+    game, call = activity
+    if game and settings.games_enabled:
+        down = min(filter(None, (down, settings.game_down)), default=0)
+        up = min(filter(None, (up, settings.game_up)), default=0)
+        if not paused:
+            label = "game"
+    if call and settings.calls_enabled:
+        down = min(filter(None, (down, settings.call_down)), default=0)
+        up = min(filter(None, (up, settings.call_up)), default=0)
+        if not paused:
+            label = "call"
     return alternate, down, up, label, paused

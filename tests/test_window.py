@@ -89,8 +89,38 @@ def run_window():
                         QApplication.styleHints().colorSchemeChanged.emit(scheme)
                         QApplication.processEvents()
                         assert QApplication.instance().property("mrtorDark") is dark
-                stages.append("settings saved")
+                self.remaining_languages = iter([("fr", "Paramètres"), ("pt-BR", "Configurações"),
+                                                 ("pl", "Ustawienia"), ("it", "Impostazioni"),
+                                                 ("de", "Einstellungen"), ("es", "Ajustes"),
+                                                 ("tr", "Ayarlar"), ("ru", "Настройки"), ("en", "Settings")])
+                stages.append("switching languages")
+                self.next_language()
+            elif stages[-1] == "switching languages":
+                assert self.settings.language == self.language_combo.currentData() == self.expected_code
+                assert self.settings_button.text() == self.expected_label
+                assert self.settings.theme == "system"
+                pages = SettingsDialog(self, self.settings)
+                pages.section_filter.setText("zzzz-404")
+                assert pages.stack.currentWidget() == pages.empty_results
+                pages.section_filter.setText("IPv6")
+                assert pages.stack.currentWidget() != pages.empty_results
+                assert not dict(pages.keys)["connection"].isHidden()
+                pages.section_filter.clear()
+                assert all(not item.isHidden() for _, item in pages.keys)
+                pages.deleteLater()
+                self.next_language()
+
+        def next_language(self):
+            choice = next(self.remaining_languages, None)
+            if choice is None:
+                stages[-1] = "settings saved"
                 QTimer.singleShot(10, self.check_statistics)
+                return
+            self.expected_code, self.expected_label = choice
+            index = self.language_combo.findData(self.expected_code)
+            assert index >= 0
+            self.language_combo.setCurrentIndex(index)
+            self.language_combo.activated.emit(index)
 
         def check_statistics(self):
             def inspect():

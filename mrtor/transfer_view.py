@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QStyle, QStyledItemDelegate
 
 from .i18n import language, tr, translate_message
 from .theme import tone
+from .threat_text import TEXT as SECURITY, describe
 
 
 COLUMNS = ("Название", "Статус", "Прогресс", "Размер", "Скачивание", "Отдача", "Пиры", "Осталось")
@@ -28,7 +29,7 @@ def quantity(value):
         value /= 1024
         index += 1
     number = f"{value:.1f}" if index else str(int(value))
-    return number.replace(".", ",") if language() == "ru" else number, units[index]
+    return number.replace(".", ",") if language() != "en" else number, units[index]
 
 
 def size_text(value):
@@ -75,14 +76,23 @@ class TransferModel(QAbstractTableModel):
         column = index.column()
         if role == self.RowRole:
             return row
+        if role == Qt.ItemDataRole.TextAlignmentRole and column >= 3:
+            return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         if role == Qt.ItemDataRole.ToolTipRole:
+            if column == 0 and (row.scanning or row.findings):
+                from html import escape
+                report = describe(row.findings, language())
+                lines = [row.name, SECURITY[language()][1] if row.scanning else "", report]
+                if row.source_change:
+                    lines.append(tr("Состав раздачи изменился"))
+                return "<pre>" + escape("\n".join(filter(None, lines))[:1600]) + "</pre>"
             if column == 0 and row.source_change:
                 count, size, new_count, new_size = row.source_change
                 return row.name + "\n" + tr("Состав раздачи изменился") + "\n" + tr(
                     "Файлов {0} → {1} · байт {2} → {3}", count, new_count, size, new_size)
             if column == 6:
                 return tr('Подключено пиров · {0}\nИз них сидов · {1}', row.peers, row.seeds)
-            return translate_message(row.error) if column == 1 and row.error else row.name if column == 0 else None
+            return translate_message(row.error) if column == 1 and row.error else self.data(index)
         if role == Qt.ItemDataRole.DisplayRole:
             return (row.name, tr("Суперсид" if row.state == "seeding" and row.super_seeding else STATES[row.state][0]),
                     f"{row.progress:.0%}",
@@ -104,7 +114,11 @@ class TransferDelegate(QStyledItemDelegate):
         painter.setClipRect(rect)
         painter.setRenderHint(painter.RenderHint.Antialiasing)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        painter.fillRect(rect, QColor(tone("select" if selected else "panel")))
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        base = "alternate" if index.row() % 2 else "panel"
+        painter.fillRect(rect, QColor(tone("select" if selected else "hover" if hovered else base)))
+        if column == 0 and selected:
+            painter.fillRect(rect.left(), rect.top(), 3, rect.height(), QColor(tone("accent")))
         painter.setPen(QColor(tone("line")))
         painter.drawLine(rect.bottomLeft(), rect.bottomRight())
         interior = QRectF(rect.adjusted(10, 0, -9, 0))
@@ -117,6 +131,18 @@ class TransferDelegate(QStyledItemDelegate):
             painter.setPen(QColor(tone("amber" if row.source_change else "text")))
             label = fm.elidedText(row.name, Qt.TextElideMode.ElideRight, int(interior.width()))
             secondary = " · ".join(part for part in (row.category, ", ".join(row.tags)) if part)
+            level = max((item[0] for item in row.findings), default=0)
+            if row.scanning or row.findings:
+                marker = "◷" if row.scanning else ("✓", "⚠", "?", "⚠")[level]
+                color = "red" if level == 3 else "amber" if level else "accent"
+                painter.setPen(QColor(tone(color)))
+                painter.drawText(interior, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, marker)
+                interior.adjust(22, 0, 0, 0)
+                label = fm.elidedText(row.name, Qt.TextElideMode.ElideRight, max(0, int(interior.width())))
+                painter.setPen(QColor(tone("text")))
+                if row.scanning or level:
+                    status = SECURITY[language()][1 if row.scanning else (4, 14, 2, 3)[level]]
+                    secondary = status + (" · " + secondary if secondary else "")
             if row.source_change:
                 secondary = tr("Неактуальна") + (" · " + secondary if secondary else "")
             if secondary:
@@ -131,12 +157,13 @@ class TransferDelegate(QStyledItemDelegate):
             if row.state == "seeding" and row.super_seeding:
                 text = "Суперсид"
             text = tr(text)
-            badge = QRectF(interior.left(), interior.center().y() - 11, min(interior.width(), fm.horizontalAdvance(text) + 16), 22)
+            badge = QRectF(interior.left(), interior.center().y() - 12, min(interior.width(), fm.horizontalAdvance(text) + 20), 24)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(tone(background)))
-            painter.drawRoundedRect(badge, 6, 6)
+            painter.drawRoundedRect(badge, 12, 12)
             painter.setPen(QColor(tone(foreground)))
-            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter,
+                             fm.elidedText(text, Qt.TextElideMode.ElideRight, int(badge.width()) - 10))
         else:
             text = index.data()
             painter.setPen(QColor(tone("text")))
@@ -147,6 +174,6 @@ class TransferDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(track, 2.5, 2.5)
             if row.progress > 0:
                 track.setWidth(min(1, row.progress) * track.width())
-                painter.setBrush(QColor(tone("accent")))
+                painter.setBrush(QColor(tone(STATES[row.state][1])))
                 painter.drawRoundedRect(track, 2.5, 2.5)
         painter.restore()

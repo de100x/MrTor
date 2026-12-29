@@ -19,6 +19,8 @@ class Completion:
     filename: str = ""
     renamed: dict[int, str] = field(default_factory=dict)
     pending: dict[int, str] = field(default_factory=dict)
+    before_sort: dict[int, str] = field(default_factory=dict)
+    auto_sort: bool = False
 
     @classmethod
     def unpack(cls, payload):
@@ -29,7 +31,8 @@ class Completion:
             raise ValueError("Недопустимые данные постобработки")
         validate_template(values["folder"], directory=True)
         validate_template(values["filename"])
-        for key in ("renamed", "pending"):
+        values["auto_sort"] = payload.get("auto_sort") is True
+        for key in ("renamed", "pending", "before_sort"):
             mapping = payload.get(key, {})
             if not isinstance(mapping, dict) or any(not isinstance(value, str) for value in mapping.values()):
                 raise ValueError("Недопустимые данные постобработки")

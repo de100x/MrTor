@@ -16,17 +16,28 @@ import re
 from secrets import token_bytes, token_urlsafe
 from select import select
 import socket
+import time
+from http.cookies import SimpleCookie, CookieError
 from threading import BoundedSemaphore, Thread
 from urllib.parse import quote
 
 from . import __version__
 from .automation import MAX_TORRENT
+from .i18n import LANGUAGES
+from .web_security import Access, SESSION_SECONDS, tls_context, token_digest
+from .push import Push
 
 
 SESSION_HEADER = "X-Transmission-Session-Id"
 MAX_BODY = MAX_TORRENT * 4 // 3 + 8192
 PASSWORD_ROUNDS = 200_000
 EXTERNAL_PIECE_TIMEOUT = 45
+
+
+def localized_page(filename, language):
+    template = Path(__file__).with_name(filename).read_text(encoding="utf-8")
+    picker = Path(__file__).with_name("language.html").read_text(encoding="utf-8")
+    return template.replace('lang="ru"', f'lang="{language}"', 1).replace("{{language_picker}}", picker)
 
 
 def password_hash(password):
@@ -44,6 +55,10 @@ class WebConfig:
     salt: bytes
     digest: bytes
     language: str
+    otp_secret: str = ""
+    token_hash: str = ""
+    token_expires: int = 0
+    vpn: bool = False
 
     @classmethod
     def load(cls, settings):
@@ -65,7 +80,15 @@ class WebConfig:
                 raise ValueError
         except (AttributeError, ValueError) as exc:
             raise ValueError("Задайте пароль для WebUI.") from exc
-        return cls(address, settings.web_port, allowed, user, salt, digest, settings.language)
+        if settings.web_otp_secret and not re.fullmatch("[A-Z2-7]{32}", settings.web_otp_secret):
+            raise ValueError("TOTP")
+        return cls(address, settings.web_port, allowed, user, salt, digest, settings.language,
+                   settings.web_otp_secret, settings.web_token_digest, settings.web_token_expires,
+                   bool(settings.vpn_interface))
+
+    def credentials(self, user, password):
+        digest = pbkdf2_hmac("sha256", password, self.salt, PASSWORD_ROUNDS)
+        return compare_digest(user, self.user.encode()) and compare_digest(digest, self.digest)
 
     def authenticates(self, header):
         scheme, _, encoded = header.partition(" ")
@@ -75,13 +98,12 @@ class WebConfig:
             user, colon, password = b64decode(encoded, validate=True).partition(b":")
         except (Base64Error, ValueError):
             return False
-        return (bool(colon) and compare_digest(user, self.user.encode())
-                and compare_digest(pbkdf2_hmac("sha256", password, self.salt, PASSWORD_ROUNDS), self.digest))
+        return bool(colon) and not self.otp_secret and self.credentials(user, password)
 
 
-def http_url(address, port):
+def http_url(address, port, secure=False):
     host = f"[{address}]" if ":" in str(address) else str(address)
-    return f"http://{host}:{port}"
+    return f"{'https' if secure else 'http'}://{host}:{port}"
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -93,21 +115,54 @@ class LocalServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
-    def __init__(self, address, port, handler, dispatch, *, config=None):
+    def __init__(self, address, port, handler, dispatch, *, config=None, profile=None):
         self.address_family = socket.AF_INET6 if ":" in str(address) else socket.AF_INET
         self.slots = BoundedSemaphore(12)
         self.dispatch = dispatch
         self.config = config
+        if issubclass(handler, WebHandler) and (config is None or profile is None):
+            raise ValueError("WebUI requires a TLS profile")
+        self.tls = tls_context(profile, address) if config else None
+        self.access = Access(profile) if config else None
+        if self.access:
+            self.push = Push(profile, config)
+            self.access.alert = self.push.emit
         self.session_id = token_urlsafe(24)
         super().__init__((str(address), port), handler)
-        self.url = http_url(address, self.server_address[1])
-        self.hosts = {self.url.removeprefix("http://").lower()}
+        self.url = http_url(address, self.server_address[1], bool(self.tls))
+        self.hosts = {self.url.split("://")[1].lower()}
         if ip_address(address).is_loopback:
             self.hosts.add(f"localhost:{self.server_address[1]}")
-        if self.server_address[1] == 80:
+        if self.server_address[1] == (443 if self.tls else 80):
             self.hosts.update(host.rsplit(":", 1)[0] for host in tuple(self.hosts))
         self.thread = Thread(target=self.serve_forever, kwargs={"poll_interval": 0.15}, daemon=True)
         self.thread.start()
+
+    def reconfigure(self, config):
+        with self.access.lock:
+            if self.config != config:
+                self.push.configure(config)
+                self.access.sessions.clear()
+                self.access.seen.clear()
+                self.session_id = token_urlsafe(24)
+                self.config = config
+
+    def finish_request(self, request, client_address):
+        if not self.tls:
+            return super().finish_request(request, client_address)
+        request.settimeout(8)
+        try:
+            connection = self.tls.wrap_socket(request, server_side=True)
+        except OSError:
+            return
+        with connection:
+            super().finish_request(connection, client_address)
+            # Flush TLS close_notify before closing a socket with an unread POST body.
+            connection.settimeout(0.5)
+            try:
+                connection.unwrap().close()
+            except OSError:
+                pass
 
     def verify_request(self, request, address):
         return self.config is not None or ip_address(address[0]).is_loopback
@@ -129,6 +184,12 @@ class LocalServer(ThreadingHTTPServer):
             self.slots.release()
 
     def close(self):
+        if self.access:
+            self.push.close()
+            with self.access.lock:
+                self.access.sessions.clear()
+                self.session_id = token_urlsafe(24)
+                self.config = None
         self.shutdown()
         self.server_close()
         self.thread.join()
@@ -198,34 +259,140 @@ class LocalHandler(BaseHTTPRequestHandler):
 
 
 class WebHandler(LocalHandler):
-    def authorized(self):
+    def gate(self):
         if not self.checked_host():
             return False
-        headers = self.headers.get_all("Authorization", [])
-        config = self.server.config
-        if (not any(ip_address(self.client_address[0]) in network for network in config.allowed)):
+        self.ip = self.client_address[0]
+        self.access = self.server.access
+        self.policy = self.server.config
+        if self.policy is None or not any(ip_address(self.ip) in network for network in self.policy.allowed):
+            self.access.event(self.ip, "ip", "denied")
             self.reply(403)
             return False
-        if len(headers) == 1 and config.authenticates(headers[0]):
-            return True
-        self.reply(401, headers=(("WWW-Authenticate", 'Basic realm="MrTor", charset="UTF-8"'),))
+        origin = self.headers.get("Origin")
+        if origin and origin.lower() != "https://" + self.headers["Host"].lower():
+            self.reply(403)
+            return False
+        return True
+
+    def cookie(self):
+        try:
+            jar = SimpleCookie(self.headers.get("Cookie", ""))
+            return jar["__Host-mrtor"].value
+        except (CookieError, KeyError):
+            return ""
+
+    def page(self, name):
+        lang = self.policy.language
+        html = localized_page(name, lang if lang in dict(LANGUAGES) else "en")
+        html = html.replace("{{otp}}", "" if self.policy.otp_secret else "hidden")
+        self.reply(200, html.encode(), (("Content-Type", "text/html; charset=utf-8"),
+                   ("Referrer-Policy", "no-referrer"),
+                   ("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")))
+
+    def auth_error(self, status):
+        headers = (("Retry-After", "300"),) if status == 429 else ()
+        if status == 401 and not self.policy.otp_secret and self.path in ("/rpc", "/transmission/rpc"):
+            headers = (("WWW-Authenticate", 'Basic realm="MrTor", charset="UTF-8"'),)
+        self.reply(status, headers=headers)
         return False
 
+    def push_command(self):
+        sizes = self.headers.get_all("Content-Length", [])
+        if (self.headers.get_content_type() != "application/json" or "Transfer-Encoding" in self.headers
+                or len(sizes) != 1 or not re.fullmatch(r"[0-9]{1,5}", sizes[0]) or int(sizes[0]) > 8192):
+            return self.reply(400)
+        if self.headers.get("Origin") != "https://" + self.headers["Host"]:
+            return self.reply(403)
+        try:
+            data = json.loads(self.rfile.read(int(sizes[0])).decode())
+            with self.access.lock:
+                if self.policy != self.server.config or not self.access.valid(self.ip, self.cookie()):
+                    return self.reply(401)
+                result = self.server.push.command(data, self.cookie())
+            if isinstance(result, Future):
+                try:
+                    result = {"status": result.result(timeout=12)}
+                except (TimeoutError, CancelledError):
+                    result = {"status": 0}
+        except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
+            return self.reply(400)
+        self.reply(200, json.dumps(result).encode(), (("Content-Type", "application/json"),))
+
+    def login(self):
+        lengths = self.headers.get_all("Content-Length", [])
+        if (self.headers.get_content_type() != "application/json" or "Transfer-Encoding" in self.headers
+                or len(lengths) != 1 or not re.fullmatch("[0-9]{1,5}", lengths[0]) or int(lengths[0]) > 8192):
+            self.reply(400)
+            return
+        try:
+            data = json.loads(self.rfile.read(int(lengths[0])).decode())
+            user, password = data["user"].encode(), data["password"].encode()
+        except (TypeError, KeyError, ValueError, AttributeError, RecursionError):
+            self.reply(400)
+            return
+        with self.access.lock:
+            config = self.policy
+            if self.server.config != config:
+                return self.auth_error(401)
+            status = self.access.authenticate(self.ip, "login", lambda:
+                config.credentials(user, password) and self.access.verify_otp(config.otp_secret, data.get("code")))
+            if status != 200:
+                return self.auth_error(status)
+            raw = self.access.start(self.ip)
+        self.reply(204, headers=(("Set-Cookie", f"__Host-mrtor={raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECONDS}"),))
+
+    def authorized(self):
+        headers = self.headers.get_all("Authorization", [])
+        if not headers:
+            return self.access.valid(self.ip, self.cookie()) or self.auth_error(401)
+        value = headers[0] if len(headers) == 1 else ""
+        scheme, _, raw = value.partition(" ")
+        if scheme.lower() == "bearer":
+            def valid():
+                cfg = self.policy
+                return (bool(raw) and self.command == "POST" and cfg.token_expires > time.time()
+                        and compare_digest(token_digest(raw), cfg.token_hash))
+            status = self.access.authenticate(self.ip, "token", valid)
+        else:
+            status = self.access.authenticate(self.ip, "basic", lambda: self.policy.authenticates(value))
+        return status == 200 or self.auth_error(status)
+
     def do_GET(self):
-        if not self.authorized():
+        if not self.gate():
+            return
+        from .pwa import asset
+        resource = asset(self.path)
+        if resource:
+            mime, body = resource
+            self.reply(200, body, (("Content-Type", mime), ("X-Content-Type-Options", "nosniff")))
             return
         if self.path != "/":
             self.reply(404)
             return
-        html = Path(__file__).with_name("webui.html").read_text(encoding="utf-8")
-        lang = "en" if self.server.config.language == "en" else "ru"
-        self.reply(200, html.replace('lang="ru"', f'lang="{lang}"', 1).encode(),
-                   (("Content-Type", "text/html; charset=utf-8"),
-                    ("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")))
+        if "Authorization" not in self.headers and not self.access.valid(self.ip, self.cookie()):
+            self.page("login.html")
+        elif self.authorized():
+            self.page("webui.html")
 
     do_HEAD = do_GET
 
     def do_POST(self):
+        if not self.gate():
+            return
+        if self.path == "/login":
+            return self.login()
+        if self.path == "/push":
+            return self.push_command()
+        if self.path == "/logout":
+            if self.headers.get_content_type() != "application/json":
+                self.reply(415)
+                return
+            if self.access.valid(self.ip, self.cookie()):
+                self.server.push.logout(self.cookie())
+            self.access.logout(self.ip, self.cookie())
+            self.reply(204, headers=(("Set-Cookie", "__Host-mrtor=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"),))
+            return
         if not self.authorized():
             return
         if self.path not in ("/transmission/rpc", "/rpc"):
@@ -253,7 +420,12 @@ class WebHandler(LocalHandler):
             self.reply(400)
             return
         try:
-            result = self.request_worker("rpc", payload, 10)
+            with self.access.lock:
+                if self.policy != self.server.config or ("Authorization" not in self.headers and
+                                                        not self.access.valid(self.ip, self.cookie())):
+                    return self.auth_error(401)
+                future = self.submit_worker("rpc", payload)
+            result = self.wait_worker(future, 10)
         except (TimeoutError, RuntimeError):
             self.reply(503)
             return
@@ -364,11 +536,11 @@ class StreamHandler(LocalHandler):
     do_HEAD = do_GET
 
     def show_player(self, media):
-        html = Path(__file__).with_name("player.html").read_text(encoding="utf-8")
         tag = "audio" if media.mime.startswith("audio/") else "video"
         player = (f'<{tag} id="media" controls playsinline preload="metadata" src="/media/{media.token}" '
                   f'data-stream="/play/{media.token}"></{tag}>')
-        page = (html.replace('lang="ru"', 'lang="en"', 1) if media.language == "en" else html)
+        lang = media.language if media.language in dict(LANGUAGES) else "en"
+        page = localized_page("player.html", lang)
         page = page.replace("{{player}}", player).replace("{{name}}", escape(media.name))
         self.reply(200, page.encode(), (("Content-Type", "text/html; charset=utf-8"),
                    ("Referrer-Policy", "no-referrer"),

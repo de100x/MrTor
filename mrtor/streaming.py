@@ -9,7 +9,12 @@ import libtorrent as lt
 MEDIA_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mkv": "video/x-matroska",
                ".mov": "video/quicktime", ".avi": "video/x-msvideo", ".ts": "video/mp2t", ".mp3": "audio/mpeg",
                ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".oga": "audio/ogg", ".wav": "audio/wav",
-               ".flac": "audio/flac"}
+               ".flac": "audio/flac", ".opus": "audio/ogg", ".aac":"audio/aac",
+               ".wma":"audio/x-ms-wma", ".aiff":"audio/aiff", ".aif":"audio/aiff", ".ac3":"audio/ac3",
+               ".mka":"audio/x-matroska", ".ape":"audio/x-ape", ".wv":"audio/x-wavpack", ".m4b":"audio/mp4",
+               ".m2ts":"video/mp2t", ".mts":"video/mp2t", ".mpeg":"video/mpeg", ".mpg":"video/mpeg",
+               ".vob":"video/mpeg", ".wmv":"video/x-ms-wmv", ".flv":"video/x-flv", ".ogv":"video/ogg",
+               ".3gp":"video/3gpp", ".mxf":"application/mxf", ".asf":"video/x-ms-asf"}
 
 
 @dataclass(frozen=True)

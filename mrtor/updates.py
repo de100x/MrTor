@@ -3,7 +3,7 @@
 import ctypes
 from contextlib import closing
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -149,6 +149,92 @@ def _extract(archive, target):
             raise ValueError("В архиве отсутствуют обязательные файлы MrTor Portable.")
 
 
+WEBGL_RUNTIME = Path("_internal/PySide6")
+WEBGL_CORE = "Qt6WebEngineCore.dll"
+
+
+def _webgl_manifest(replacement):
+    data = json.loads((replacement / "_internal/webgl-pack.json").read_text("utf8"))
+    files = data["files"]
+    if (not isinstance(files, dict) or WEBGL_CORE not in files or len(files) > 1024
+            or type(data["size"]) is not int or not 0 < data["size"] <= MAX_ARCHIVE
+            or not re.fullmatch("[0-9a-f]{64}", data["sha256"])):
+        raise ValueError("WebGL manifest")
+    for name, digest in files.items():
+        if (not re.fullmatch(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*", name)
+                or any(part.endswith(".") or PureWindowsPath(part).is_reserved() for part in name.split("/"))
+                or not re.fullmatch("[0-9a-f]{64}", digest)):
+            raise ValueError("WebGL manifest")
+    return data
+
+
+def _webgl_matches(directory, files):
+    for name, digest in files.items():
+        path = directory / name
+        if not path.is_file() or not path.resolve().is_relative_to(directory.resolve()):
+            return False
+        with path.open("rb") as stream:
+            if file_digest(stream, "sha256").hexdigest() != digest:
+                return False
+    return True
+
+
+def _preserve_webgl(root, replacement):
+    """Also called by the new helper when upgrading from a pre-manifest client."""
+    old, new = root / WEBGL_RUNTIME, replacement / WEBGL_RUNTIME
+    if not (old / WEBGL_CORE).is_file():
+        return True
+    files = _webgl_manifest(replacement)["files"]
+    if (new / WEBGL_CORE).exists():
+        return _webgl_matches(new, files)
+    if not _webgl_matches(old, files):
+        return False
+    for name in files:
+        dest = new / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with (old / name).open("rb") as source, dest.open("xb") as target:
+            shutil.copyfileobj(source, target, 256 * 1024)
+    if not _webgl_matches(new, files):
+        raise ValueError("WebGL SHA-256")
+    return True
+
+
+def download_webgl(stage, release):
+    """Only invoked after explicit consent for a changed or damaged pack."""
+    try:
+        replacement = stage / "replacement"
+        data = _webgl_manifest(replacement)
+        url = release.asset.rsplit("/", 1)[0] + f"/MrTor-WebGL-{release.version}-Windows-x64.zip"
+        archive = stage / "webgl.zip"
+        digest = sha256()
+        with _github(url, "application/octet-stream") as response, archive.open("xb") as stream:
+            while chunk := response.read(256 * 1024):
+                if stream.tell() + len(chunk) > data["size"]:
+                    raise ValueError("WebGL size")
+                stream.write(chunk)
+                digest.update(chunk)
+        if archive.stat().st_size != data["size"] or digest.hexdigest() != data["sha256"]:
+            raise ValueError("WebGL SHA-256")
+        prefix = f"{PACKAGE}/_internal/PySide6/"
+        with ZipFile(archive) as package:
+            if (len(package.infolist()) != len(data["files"])
+                    or sum(item.file_size for item in package.infolist()) > MAX_UNPACKED):
+                raise ValueError("WebGL ZIP")
+            for name in data["files"]:
+                dest = replacement / WEBGL_RUNTIME / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with package.open(prefix + name) as source, dest.open("xb") as output:
+                    shutil.copyfileobj(source, output, 256 * 1024)
+        if not _webgl_matches(replacement / WEBGL_RUNTIME, data["files"]):
+            raise ValueError("WebGL SHA-256")
+        archive.unlink()
+        (stage / "webgl-required").unlink()
+        return stage
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
+
 def stage_release(root, release):
     stage = Path(mkdtemp(prefix=STAGE_PREFIX, dir=root))
     try:
@@ -166,6 +252,9 @@ def stage_release(root, release):
         _extract(archive, stage / "helper")
         _probe(stage / "helper" / "MrTor.exe", release.version)
         shutil.copytree(stage / "helper", stage / "replacement")
+        if not _preserve_webgl(root, stage / "replacement"):
+            size = _webgl_manifest(stage / "replacement")["size"]
+            (stage / "webgl-required").write_text(str(size), encoding="ascii")
         archive.unlink()
         return stage
     except BaseException:
@@ -231,6 +320,8 @@ def _wait_for_exit(pid):
 def _install(stage, verify):
     root = stage.parent
     previous, replacement = stage / "previous", stage / "replacement"
+    if not _preserve_webgl(root, replacement):
+        raise OSError("WebGL SHA-256")
     previous.mkdir()
     installed, saved = [], []
     try:

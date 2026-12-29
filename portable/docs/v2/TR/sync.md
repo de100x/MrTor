@@ -1,0 +1,3 @@
+# Profil eşitleme · Argon2id / AES-256-GCM
+
+Torrent menüsünden OneDrive veya Syncthing içinde kopya oluşturun. Parola (en az 12 karakter) kaydedilmez. İkinci bilgisayarda .mrtorprofile dosyasını aynı parolayla birleştirin. Sonra ilk bilgisayarda yeni sürümü birleştirin. Görünüm, sınırlar, zamanlama, kategoriler, etiketler, RSS ve torrentler elle eşitlenir. Varsayılan olarak yerel yollar korunur. Kimlik bilgileri, VPN, WebUI ve dosyalar yerel kalır. Kopyalar RSS ve izleyici adreslerini içerdiğinden yalnızca güvenilir kopyaları kullanın. profile-backups yedekleri aynı parolayı kullanır. Birleştirmeden önce yerel yedek alınır. Yeni torrentler duraklatılır. Etkin RSS kuralları indirme başlatabilir. Silmeler eşitlenmez.

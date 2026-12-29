@@ -1,3 +1,4 @@
+from . import __version__
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,16 +10,26 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
                                QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter, QStackedWidget,
                                QSystemTrayIcon, QTabBar, QTableView, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+                               QSizePolicy, QVBoxLayout, QWidget)
 
-from .i18n import language, set_language, tr, translate_message
+from .i18n import LANGUAGES, language, set_language, tr, translate_message
 from .config import Settings
+from .download_dialog import DownloadDialog, words as download_words
+from .profile_dialog import ProfileDialog, words as profile_words
+from .lan_dialog import LanDialog, TEXT as LAN_TEXT
+from .organize_dialog import MediaDialog, LABELS as MEDIA_TEXT
+from .tv_dialog import TVDialog, WORDS as TV_TEXT
+from .threat_text import TEXT as SECURITY, describe
+from PySide6.QtWidgets import QInputDialog
 from .creator_dialog import CreatorDialog
 from .network_mode import MODE_LABELS
+from . import schedule_dialog
+from . import vpn
 from .desktop import register_windows_protocols, set_autostart, windows_autostart_state
 from .dialogs import AboutDialog, AddDialog, LabelsDialog, MigrationDialog, SettingsDialog, heading
 from .search_dialog import SearchDialog
 from .statistics import StatisticsDialog
+from .health_dialog import HealthDialog, words as health_words
 from .streaming import MEDIA_TYPES
 from .theme import apply_theme, icon
 from .transfer_view import DOWNLOAD, TransferDelegate, TransferModel, quantity, size_text, speed_text
@@ -71,14 +82,16 @@ class Metric(QFrame):
     def __init__(self, title, symbol, tint):
         super().__init__()
         self.setObjectName("metric")
-        self.setMinimumHeight(109)
+        self.setMinimumHeight(84)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(15, 12, 15, 10)
+        layout.setContentsMargins(14, 8, 14, 8)
         layout.setSpacing(1)
         top = QHBoxLayout()
         top.setSpacing(7)
         top.addWidget(glyph(symbol, tint, 17))
-        top.addWidget(heading(title, "metricLabel"))
+        label = heading(title, "metricLabel")
+        label.setToolTip(title)
+        top.addWidget(label)
         top.addStretch()
         layout.addLayout(top)
         value = QHBoxLayout()
@@ -90,16 +103,20 @@ class Metric(QFrame):
         value.addStretch()
         layout.addLayout(value)
         self.foot = heading("", "metricFoot")
+        self.foot.setMinimumWidth(0)
+        self.foot.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.foot)
 
     def show_value(self, number, unit, foot):
         self.number.setText(str(number))
         self.unit.setText(unit)
         self.foot.setText(foot)
+        self.foot.setToolTip(foot)
 
 
 class Window(QMainWindow):
     command = Signal(str, object)
+    lan_request = Signal(str, object, object)
     space_checked = Signal(object, object, str)
     statistics_ready = Signal(object)
     search_finished = Signal(object, str, object, str)
@@ -122,10 +139,13 @@ class Window(QMainWindow):
         self.last_notice = ""
         self.update_version = ""
         self.update_busy = False
-        self.update_visible = False
+        self.vpn_pending = False
+        self.update_visible = True
         self.first_sources = []
         self.current_playback_url = ""
         self.player_dialog = None
+        self.download_dialog = None
+        self.diagnostic_dialog = None
         self.tray = None
         self.setWindowTitle(tr('MrTor — BitTorrent-клиент'))
         self.setWindowIcon(icon("brand", size=32))
@@ -167,8 +187,8 @@ class Window(QMainWindow):
         sidebar.setObjectName("sidebar")
         sidebar.setFixedWidth(222)
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(14, 25, 14, 17)
-        layout.setSpacing(5)
+        layout.setContentsMargins(14, 18, 14, 14)
+        layout.setSpacing(4)
         brand = QHBoxLayout()
         brand.setContentsMargins(8, 0, 0, 0)
         brand.setSpacing(10)
@@ -179,7 +199,16 @@ class Window(QMainWindow):
         word.addWidget(heading(tr('BitTorrent-клиент'), "brandHint"))
         brand.addLayout(word, 1)
         layout.addLayout(brand)
-        layout.addSpacing(27)
+        layout.addSpacing(6)
+        self.language_combo = QComboBox()
+        self.language_combo.setAccessibleName(tr("Язык интерфейса"))
+        self.language_combo.setToolTip(tr("Язык интерфейса"))
+        for code, label in LANGUAGES:
+            self.language_combo.addItem(label, code)
+        self.language_combo.setCurrentIndex(self.language_combo.findData(language()))
+        self.language_combo.activated.connect(self._select_language)
+        layout.addWidget(self.language_combo)
+        layout.addSpacing(8)
         layout.addWidget(self._nav_heading(tr('БИБЛИОТЕКА')))
         self.nav = {}
         for key, label, symbol in FILTERS:
@@ -192,7 +221,7 @@ class Window(QMainWindow):
         find = button(tr("Поиск торрентов"), "search", "nav")
         find.clicked.connect(self.open_search)
         layout.addWidget(find)
-        layout.addSpacing(24)
+        layout.addSpacing(12)
         layout.addWidget(self._nav_heading(tr('АВТОМАТИЗАЦИЯ')))
         self.watch_button = button(tr('Папки наблюдения'), "folder", "nav")
         self.rss_button = button(tr('RSS-ленты'), "rss", "nav")
@@ -227,8 +256,8 @@ class Window(QMainWindow):
     def _workspace(self):
         wrapper = QWidget()
         layout = QVBoxLayout(wrapper)
-        layout.setContentsMargins(24, 19, 24, 16)
-        layout.setSpacing(14)
+        layout.setContentsMargins(20, 16, 20, 12)
+        layout.setSpacing(12)
         header = QHBoxLayout()
         header.setSpacing(8)
         self.title = heading(tr('Передачи'), "headline")
@@ -282,11 +311,13 @@ class Window(QMainWindow):
         self.tags = QComboBox()
         for combo, label in ((self.categories, tr('Все категории')), (self.tags, tr('Все теги'))):
             combo.addItem(label, None)
+            combo.setAccessibleName(label)
             combo.setMaximumWidth(146)
             combo.currentIndexChanged.connect(self._render_rows)
             toolbar.addWidget(combo)
         self.search = QLineEdit()
         self.search.setPlaceholderText(tr('Поиск раздач'))
+        self.search.setAccessibleName(tr('Поиск раздач'))
         self.search.setClearButtonEnabled(True)
         search_symbol = QAction(self.search)
         set_symbol(search_symbol, "search")
@@ -310,7 +341,10 @@ class Window(QMainWindow):
         self.table.setObjectName("transfers")
         self.table.setShowGrid(False)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(46)
+        self.table.verticalHeader().setDefaultSectionSize(52)
+        self.table.setMouseTracking(True)
+        self.table.setAlternatingRowColors(True)
+        self.table.setAccessibleName(tr("Список раздач"))
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -324,8 +358,9 @@ class Window(QMainWindow):
         header.setMinimumSectionSize(40)
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for index, width in enumerate((116, 99, 86, 100, 77, 58, 90), start=1):
-            header.resizeSection(index, width)
+        for index, width in enumerate((128, 110, 90, 96, 96, 58, 84), start=1):
+            title = self.model.headerData(index, Qt.Orientation.Horizontal)
+            header.resizeSection(index, max(width, header.fontMetrics().horizontalAdvance(title) + 24))
         self.column_settings = QSettings(str(Path(self.profile) / "columns.ini"), QSettings.Format.IniFormat)
         header.setSectionsMovable(True)
         if self.column_settings.contains("layout"):
@@ -423,6 +458,9 @@ class Window(QMainWindow):
         layout.addWidget(glyph("network", "accent", 15))
         self.network = heading(tr('Запуск ядра…'), "status")
         layout.addWidget(self.network)
+        self.vpn_button = button("", "network", "statusButton")
+        self.vpn_button.clicked.connect(lambda: self.open_settings("vpn"))
+        layout.addWidget(self.vpn_button)
         self.notice = heading("", "status")
         self.notice.setTextFormat(Qt.TextFormat.PlainText)
         self.notice.setMinimumWidth(0)
@@ -438,25 +476,41 @@ class Window(QMainWindow):
 
     def show_release(self, version="", busy=False, visible=True):
         self.update_version, self.update_busy, self.update_visible = version, busy, visible
-        self.update_button.setText(tr("Обновить до {0}", version) if version else tr("Проверить обновления"))
+        self.update_button.setText(f"v{__version__} → v{version}" if version else f"v{__version__}")
+        self.update_button.setToolTip(tr("Обновить до {0}", version) if version else tr("Проверить обновления"))
         self.update_button.setEnabled(not busy)
         self.update_button.setVisible(visible)
 
     def set_ready(self, ready):
         self.ready = ready
-        for widget in (self.add_button, self.magnet_button, self.settings_button, self.watch_button,
+        for widget in (self.language_combo, self.add_button, self.magnet_button, self.settings_button, self.watch_button,
                        self.rss_button, self.speed_button, self.empty_action, self.library_button, self.statistics_button):
             widget.setEnabled(ready)
         self._set_controls()
         if ready:
             self._render_rows()
 
+    def _select_language(self, index):
+        code = self.language_combo.itemData(index)
+        if code and code != self.settings.language:
+            self.command.emit("language", code)
+
     def receive_settings(self, data):
+        self.vpn_pending = False
+        previous = self.settings
         self.settings = Settings.unpack(data)
+        if (self.last_notice.startswith("Не удалось открыть входящий порт.")
+                and (previous.port, previous.listen_ipv6, previous.vpn_interface)
+                != (self.settings.port, self.settings.listen_ipv6, self.settings.vpn_interface)):
+            self.last_notice = ""
+            self.notice.clear()
+            self.notice.setToolTip("")
         if self.settings.language != language():
             self._rebuild_language()
+        self.language_combo.setCurrentIndex(self.language_combo.findData(self.settings.language))
         self._update_theme()
         self.network.setText(tr('Локальная сессия  ·  порт {0}', self.settings.port))
+        self._vpn_status(None)
         self.set_ready(True)
         self._facets()
         if self.first_sources:
@@ -464,10 +518,16 @@ class Window(QMainWindow):
             QTimer.singleShot(0, lambda: self.accept_sources(sources))
 
     def _rebuild_language(self):
+        if self.diagnostic_dialog:
+            self.diagnostic_dialog.close()
+            self.diagnostic_dialog.deleteLater()
+            self.diagnostic_dialog = None
         search, sizes, tab = self.search.text(), self.splitter.sizes(), self.tabs.currentIndex()
         filters = self.categories.currentData(), self.tags.currentData()
         selected, speed = self.selection.copy(), self.speed
         set_language(self.settings.language)
+        if self.download_dialog is not None:
+            self.download_dialog.retranslate()
         self.setWindowTitle(tr("MrTor — BitTorrent-клиент"))
         previous = self.takeCentralWidget()
         self._build_content()
@@ -507,7 +567,16 @@ class Window(QMainWindow):
                             "complete": tr('Завершённые'), "stopped": tr('Остановленные')}[key])
         self._render_rows()
 
+    def _vpn_status(self, tunnel):
+        words = vpn.labels(self.settings.language)
+        mode = (2 if tunnel else 3) if self.settings.vpn_interface else 1
+        self.vpn_button.setText(words[mode])
+        self.network.setVisible(mode == 1)
+        self.vpn_button.setToolTip(" · ".join(tunnel) if mode == 2 else words[6])
+        set_symbol(self.vpn_button, "network", {1: "muted", 2: "accent", 3: "red"}[mode])
+
     def snapshot(self, rows, speed):
+        self._vpn_status(speed[5] if len(speed) > 5 else None)
         self.rows = rows
         downloading = sum(row.state in DOWNLOAD for row in rows)
         seeding = sum(row.state == "seeding" for row in rows)
@@ -521,7 +590,7 @@ class Window(QMainWindow):
             metric.show_value(number, unit + tr('/с'), desc)
         self.queue.show_value(queued, tr('в ожидании'), tr('Завершено · {0}', completed))
         if self.speed != speed:
-            caption = MODE_LABELS.get(speed[3]) if len(speed) > 3 else None
+            caption = (MODE_LABELS.get(speed[3]) or schedule_dialog.caption(speed[3])) if len(speed) > 3 else None
             self.speed_button.setText(tr(caption or ('Альтернативная скорость' if speed[0] else 'Обычная скорость')))
             set_symbol(self.speed_button, "speed", "accent" if speed[0] else "muted")
             detail = (tr("Раздачи приостановлены сетевым профилем") if len(speed) > 4 and speed[4]
@@ -724,6 +793,7 @@ class Window(QMainWindow):
         index = file_check.data(Qt.ItemDataRole.UserRole)
         key = self.selection[0]
         menu = QMenu(self)
+        menu.addAction("VirusTotal · SHA-256…", lambda: self._check_hash(key, index))
         for label, priority in ((tr('Низкий приоритет'), 1), (tr('Обычный приоритет'), 4),
                                 (tr('Высокий приоритет'), 7), (tr('Пропустить файл'), 0)):
             menu.addAction(label, lambda checked=False, value=priority: self.command.emit("files", (key, [(index, value)])))
@@ -732,11 +802,27 @@ class Window(QMainWindow):
             label = ("Включить загрузку и воспроизвести" if file_check.checkState() == Qt.CheckState.Unchecked
                      else "Воспроизвести во время скачивания")
             menu.addAction(tr(label), lambda: self.command.emit("playback", (key, index)))
+            menu.addAction(TV_TEXT[language()][0] + "…", lambda: TVDialog(self, key, index).exec()).setEnabled(not self.settings.vpn_interface)
         if any(item.key == key and item.streaming for item in self.rows):
             menu.addAction(tr("Копировать адрес воспроизведения"),
                            lambda: QApplication.clipboard().setText(self.current_playback_url))
             menu.addAction(tr("Остановить воспроизведение"), self.stop_player)
         menu.exec(self.detail_table.viewport().mapToGlobal(position))
+
+    def _check_hash(self, key, index):
+        token, ok = QInputDialog.getText(self, "VirusTotal", SECURITY[language()][12],
+                                         QLineEdit.EchoMode.Password)
+        if ok and token.strip():
+            self.command.emit("change", ("vt", [key], (index, token.strip())))
+
+    def _show_scan(self, row):
+        box = QMessageBox(self)
+        box.setWindowTitle(SECURITY[language()][16])
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        text = describe(row.findings, language())
+        box.setText(row.name + "\n" + text.splitlines()[0])
+        box.setDetailedText(text)
+        box.exec()
 
     def _change(self, name, value=None):
         if self.selection:
@@ -756,21 +842,20 @@ class Window(QMainWindow):
         menu.exec(header.mapToGlobal(point))
         self._save_columns()
 
+    def open_diagnostics(self):
+        from .diagnostic_dialog import DiagnosticsDialog
+        if self.diagnostic_dialog is None:
+            self.diagnostic_dialog = DiagnosticsDialog(self)
+        dialog = self.diagnostic_dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.timer.start()
+        dialog.pending = False
+        dialog.refresh()
+
     def show_diagnostics(self, data):
-        listening, port, incoming, ipv6, error, quota, configured, usage, daily, monthly = data
-        yes = lambda flag: tr("Да") if flag else tr("Нет")
-        lines = [tr("Порт в настройках · {0}", configured),
-                 tr("Локальный порт {0} открыт · {1}", port, yes(listening)),
-                 tr("Запрошено прослушивание IPv6 · {0}", yes(ipv6)),
-                 tr("Входящие соединения за сеанс · {0}", yes(incoming)),
-                 tr("Пауза по лимиту трафика · {0}", yes(quota)),
-                 tr("Доступность из интернета требует проверки из другой сети.")]
-        for label, amount, cap in (("За сутки", usage[0], daily), ("За месяц", usage[1], monthly)):
-            if cap:
-                lines.append(f"{tr(label)} · {size_text(amount)} / {size_text(cap * 1048576)}")
-        if error:
-            lines.append(tr("Последняя ошибка порта") + "\n" + error)
-        QMessageBox.information(self, tr("Диагностика подключения"), "\n".join(lines))
+        if self.diagnostic_dialog and self.diagnostic_dialog.isVisible():
+            self.diagnostic_dialog.update_report(data)
 
     def show_differences(self, result):
         key, digest, name, changes = result
@@ -825,6 +910,9 @@ class Window(QMainWindow):
             menu.addAction(tr("Изменения раздачи"), lambda: self.command.emit("differences", row.key))
         menu.addAction(tr("Сравнить с .torrent…"), self._compare_source).setEnabled(len(self.selection) == 1)
         menu.addAction(tr('Перепроверить файлы'), lambda: self._change("recheck"))
+        menu.addAction(SECURITY[language()][0], lambda: self._change("scan"))
+        if row and row.findings:
+            menu.addAction(SECURITY[language()][16] + "…", lambda: self._show_scan(row))
         menu.addAction(tr("Докачать из других раздач"), lambda: self._change("merge")).setEnabled(len(self.selection) == 1)
         selected = [row for row in self.rows if row.key in self.selection]
         prioritization = menu.addMenu(tr("Приоритет раздачи"))
@@ -843,6 +931,7 @@ class Window(QMainWindow):
         menu.addAction(tr('Категория и теги…'), self._edit_labels).setEnabled(len(self.selection) == 1)
         menu.addSeparator()
         menu.addAction(tr('Открыть папку'), self._open_directory).setEnabled(len(self.selection) == 1)
+        menu.addAction(MEDIA_TEXT[language()][4] + "…", lambda: MediaDialog(self).exec()).setEnabled(len(self.selection) == 1)
         menu.addAction(tr('Копировать magnet'), lambda: self.command.emit("magnet", self.selection[0])).setEnabled(len(self.selection) == 1)
         menu.addSeparator()
         keys = self.selection.copy()
@@ -897,7 +986,9 @@ class Window(QMainWindow):
         menu.exec(self.rss_button.mapToGlobal(self.rss_button.rect().bottomLeft()))
 
     def _fill_speed_menu(self, menu):
-        menu.addAction(tr("Диагностика подключения"), lambda: self.command.emit("diagnostics", None))
+        menu.addAction(schedule_dialog.words()[0], lambda: self.open_settings("smart"))
+        menu.addAction(tr("Диагностика подключения"), self.open_diagnostics)
+        menu.addAction(health_words()[0], self.open_health)
         menu.addSeparator()
         for label, value in ((tr('По расписанию'), None), (tr('Обычные лимиты'), False), (tr('Альтернативные лимиты'), True)):
             menu.addAction(label, lambda checked=False, chosen=value: self.command.emit("speed", chosen))
@@ -946,6 +1037,12 @@ class Window(QMainWindow):
         self.raise_()
         self.activateWindow()
 
+    def open_health(self):
+        if self.ready:
+            dialog = HealthDialog(self)
+            dialog.exec()
+            dialog.deleteLater()
+
     def open_statistics(self):
         if not self.ready:
             return
@@ -962,6 +1059,9 @@ class Window(QMainWindow):
             self.statistics_ready.disconnect(dialog.update_data)
             dialog.deleteLater()
 
+    def set_playback_context(self, context):
+        self.playback_context = context
+
     def open_playback(self, page_url, media_url, name):
         self.current_playback_url = media_url.replace("/media/", "/play/", 1)
         try:
@@ -972,6 +1072,8 @@ class Window(QMainWindow):
         if self.player_dialog is None:
             self.player_dialog = MediaDialog(self)
             self.player_dialog.finished.connect(self._player_closed)
+        if getattr(self, "playback_context", None):
+            self.player_dialog.set_context(*self.playback_context)
         self.player_dialog.play_stream(page_url, media_url, name)
 
     def _player_closed(self, *_):
@@ -1010,6 +1112,11 @@ class Window(QMainWindow):
         dialog.register_protocols.connect(lambda: self.register_protocols(dialog))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             values = dialog.result_data
+            if values["vpn_interface"] and not self.settings.vpn_interface:
+                if self.update_busy:
+                    QMessageBox.warning(self, "VPN", vpn.labels(language())[5])
+                    return
+                self.vpn_pending = True
             if autostart != values["autostart"] or update_autostart:
                 try:
                     set_autostart(values["autostart"], self.profile)
@@ -1050,12 +1157,40 @@ class Window(QMainWindow):
 
     def _library_menu(self):
         menu = QMenu(self)
+        menu.addAction(LAN_TEXT[language()][0] + "…", lambda: self.open_lan(True))
+        menu.addAction(LAN_TEXT[language()][1] + "…", lambda: self.open_lan(False))
+        menu.addSeparator()
+        menu.addAction(download_words()[0] + "…", self.open_external)
+        menu.addAction(profile_words()[0] + "…", self.open_profile_sync)
         menu.addAction(tr("Экспортировать весь список…"), lambda: self._choose_library(export=True))
         menu.addAction(tr("Импортировать список…"), lambda: self._choose_library(export=False))
         menu.addSeparator()
         for kind, label in (("qbittorrent", "qBittorrent"), ("transmission", "Transmission")):
             menu.addAction(tr("Импорт из {0}…", label), lambda _, value=kind, client=label: self.migrate(value, client))
         menu.exec(self.library_button.mapToGlobal(self.library_button.rect().bottomLeft()))
+
+    def open_external(self):
+        if self.settings.vpn_interface:
+            self.notify(vpn.labels(language())[4])
+            return
+        if self.download_dialog is None:
+            self.download_dialog = DownloadDialog(self)
+        self.download_dialog.retranslate()
+        self.download_dialog.show()
+        self.download_dialog.raise_()
+
+    def open_profile_sync(self):
+        dialog = ProfileDialog(self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def open_lan(self, send):
+        if self.settings.vpn_interface:
+            self.notify(vpn.labels(language())[4])
+            return
+        dialog = LanDialog(self, send)
+        dialog.exec()
+        dialog.deleteLater()
 
     def migrate(self, kind, client):
         dialog = MigrationDialog(self, client)
@@ -1099,6 +1234,9 @@ class Window(QMainWindow):
             self.accept_sources([])
 
     def open_search(self):
+        if self.settings.vpn_interface:
+            self.notify(vpn.labels(language())[4])
+            return
         if not self.ready:
             return
         dialog = SearchDialog(self, self.settings.search_sources, self.settings.search_plugins)

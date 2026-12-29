@@ -4,6 +4,9 @@ from datetime import date
 from hashlib import sha256
 from pathlib import Path
 import re
+import json
+from .threat_text import describe
+from .threats import Report, checked_file
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -49,11 +52,8 @@ def scan_files(folder, paths):
         exe = Path(winreg.QueryValueEx(reg, "ProgramFilesDir")[0]) / "Windows Defender" / "MpCmdRun.exe"
     if not exe.is_file():
         return "Антивирусная проверка недоступна"
-    base = Path(folder).resolve()
     for name in paths:
-        file = base / safe_relative(name)
-        if file.resolve() != file or not file.is_file():
-            raise ValueError("Invalid scan path")
+        file = checked_file(folder, name)
         result = subprocess.run([str(exe), "-Scan", "-ScanType", "3", "-File", str(file), "-DisableRemediation"],
                                 cwd=exe.parent, creationflags=subprocess.CREATE_NO_WINDOW,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600)
@@ -151,6 +151,7 @@ class RevisionSupport:
         for cache in (self.source_paths, self.source_stats, self.source_changes, self.pages, self.eta_rates):
             cache.pop(key, None)
         self.scanned.discard(key)
+        self.clear_report(key)
         self.records[updated.key] = updated
         if source:
             self.source_paths[updated.key] = source
@@ -179,14 +180,50 @@ class RevisionSupport:
         self.quota_level = level
         self.quota_paused = level == 2
 
+    def load_reports(self):
+        for key in self.records:
+            data = self.store.get("scan:" + key)
+            if data:
+                self.reports[key] = {source: tuple(map(tuple, entries))
+                                     for source, entries in json.loads(data).items()}
+
+    def clear_report(self, key):
+        self.scanned.discard(key)
+        self.reports.pop(key, None)
+        with self.store.db:
+            self.store.db.execute("DELETE FROM config WHERE key=?", ("scan:" + key,))
+
+    def findings(self, key):
+        return tuple(entry for group in self.reports.get(key, {}).values() for entry in group)
+
+    def risk(self, key):
+        return max((entry[0] for entry in self.findings(key)), default=0)
+
     def poll_scans(self):
         for key, job in list(self.scans.items()):
             if job.done():
                 del self.scans[key]
-                self.scanned.add(key)
+                source = self.scan_kinds.pop(key)
+                if source == "local":
+                    self.scanned.add(key)
                 try:
                     result = job.result()
                 except Exception:
-                    result = "Ошибка антивирусной проверки"
-                self.store.event(key, result)
-                self.notify(result)
+                    result = Report(((2, 9, "VirusTotal" if source != "local" else "MrTor"),))
+                reports = self.reports.setdefault(key, {})
+                previous = reports.get(source, ())
+                if result.level == 2 and any(item[0] == 3 for item in previous):
+                    reports[source] = tuple(item for item in previous if item[0] == 3) + result.findings
+                else:
+                    reports[source] = result.findings
+                self.store.set("scan:" + key, json.dumps(reports))
+                message = describe(result.findings, self.settings.language)
+                if self.defender_blocked(key) and self.is_streaming(key):
+                    self.stop_playback()
+                if self.risk(key) == 3:
+                    self.change(key, "pause")
+                self.store.event(key, message[:2048])
+                if result.message:
+                    self.notify(result.message)
+                if result.level or source != "local":
+                    self.notify(self.records[key].name + " · " + message.splitlines()[0])

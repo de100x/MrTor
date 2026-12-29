@@ -7,14 +7,14 @@ from PySide6.QtWidgets import QApplication
 
 # Dark and light values share the same roles in Qt, the stylesheet and custom painting.
 COLORS = {
-    "window": ("#111b27", "#f1f5f8"), "sidebar": ("#15212e", "#e7eef4"),
-    "panel": ("#162330", "#ffffff"), "input": ("#111d29", "#f9fbfd"),
+    "window": ("#0d151f", "#f1f5f8"), "sidebar": ("#121f2b", "#e7eef4"),
+    "panel": ("#172534", "#ffffff"), "input": ("#111d29", "#f9fbfd"),
     "alternate": ("#1a2a38", "#f5f8fb"), "header": ("#192938", "#edf3f7"),
     "line": ("#293b4b", "#d5dfe8"), "border": ("#35485a", "#bccbd7"),
     "hover_border": ("#567082", "#7d9aaa"), "button": ("#203042", "#f2f7fa"),
     "hover": ("#2b4054", "#e0eaf2"), "pressed": ("#294653", "#d3e5eb"),
     "select": ("#24464d", "#dcefea"), "select_border": ("#28535a", "#a2cfc3"),
-    "text": ("#e8f0f7", "#172c3b"), "muted": ("#9caec0", "#4d6577"),
+    "text": ("#e8f0f7", "#172c3b"), "muted": ("#afc1d3", "#41596b"),
     "disabled": ("#798c9d", "#657a8a"), "disabled_fill": ("#182634", "#ebf0f4"),
     "accent": ("#48dfba", "#08745f"), "accent_soft": ("#123c3c", "#dff3ec"),
     "primary": ("#48dfba", "#0e735f"), "primary_hover": ("#78edcf", "#095c4e"),
@@ -32,16 +32,29 @@ COLORS = {
 def tone(role):
     app = QApplication.instance()
     light = app is not None and app.property("mrtorDark") is False
-    return COLORS[role][light]
+    color = COLORS[role][light]
+    mode = app.property("mrtorSkin") if app else None
+    if mode == "oldschool":
+        c = QColor(color)
+        grey = (c.red() * 3 + c.green() * 6 + c.blue()) // 10
+        return {"window": "#ffffff", "text": "#101010", "accent": "#111111",
+                "primary": "#111111", "line": "#777777"}.get(role, f"#{grey:02x}" + f"{grey:02x}" * 2)
+    if mode == "retro":
+        return {"window":"#222233","sidebar":"#303048","panel":"#171725","input":"#080e0a",
+                "alternate":"#141c18","header":"#41435c","accent":"#93ff52","primary":"#97fa4b",
+                "text":"#f2f4ff","select":"#36486d","border":"#81849c","track_active":"#ffd05e",
+                "button":"#44465c","line":"#646780","muted":"#ccd1de"}.get(role,color)
+    return color
 
 
 def apply_theme(mode):
     app = QApplication.instance()
-    dark = mode == "dark" or (mode == "system" and app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
-    if app.property("mrtorDark") == dark:
+    dark = mode in ("dark", "retro") or (mode == "system" and app.styleHints().colorScheme() == Qt.ColorScheme.Dark)
+    if app.property("mrtorDark") == dark and app.property("mrtorSkin") == mode:
         return False
     app.setProperty("mrtorDark", dark)
-    colors = {key: pair[not dark] for key, pair in COLORS.items()}
+    app.setProperty("mrtorSkin", mode)
+    colors = {key: tone(key) for key in COLORS}
     palette = QPalette()
     roles = QPalette.ColorRole
     for role, key in ((roles.Window, "window"), (roles.Base, "input"), (roles.AlternateBase, "alternate"),
@@ -54,7 +67,28 @@ def apply_theme(mode):
     for role in (roles.Text, roles.WindowText, roles.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, role, QColor(colors["disabled"]))
     app.setPalette(palette)
-    app.setStyleSheet(STYLE.substitute(colors))
+    css = STYLE.substitute(colors)
+    if mode in ("oldschool", "retro"):
+        import re
+        css = re.sub(r"border-radius: [0-9]+px", "border-radius: 0px", css)
+        if mode == "oldschool":
+            css += """
+            QWidget { font-family: "Courier New"; font-weight: 600; }
+            QLabel#headline, QLabel#brand { border-bottom: 3px double black; }
+            QLabel#navHeading { border-bottom: 1px dashed black; }
+            QFrame#metric { border: none; border-right: 1px solid black; }
+            QHeaderView::section { border-bottom: 2px solid black; }
+            """
+        else:
+            css += """
+            QLabel#brand, QLabel#metricValue, QTableView { background:#080d09; color:#96ff54; font-family:Consolas; }
+            QLabel#brand { padding: 3px; border: 2px inset #646780; }
+            QLabel#headline, QLabel#navHeading { color:#ffd359; }
+            QFrame#panel, QFrame#metric, QPushButton { border: 2px outset #71748e; }
+            QPushButton:pressed { border: 2px inset #71748e; }
+            QHeaderView::section { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #595c79,stop:1 #292a40); }
+            """
+    app.setStyleSheet(css)
     return True
 
 
@@ -69,6 +103,20 @@ def icon(name, color="muted", size=20):
     stroke.setCapStyle(Qt.PenCapStyle.RoundCap)
     stroke.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
     painter.setPen(stroke)
+
+    if QApplication.instance().property("mrtorSkin") == "oldschool":
+        glyph = {"brand":"MT", "plus":"+", "info":"i", "settings":"#","check":"x",
+                 "down":"v","up":"^","pause":"||","play":">","more":"...", "all":"=",
+                 "search":"?", "link":"@", "folder":"[]", "network":"%", "rss":"~", "speed":"!"}.get(name)
+        if glyph:
+            font = painter.font()
+            font.setFamily("Courier New")
+            font.setPixelSize(13 if len(glyph)>1 else 21)
+            font.setBold(True)
+            painter.setFont(font)
+            painter.drawText(QRectF(0,0,24,24), Qt.AlignmentFlag.AlignCenter, glyph)
+            painter.end()
+            return QIcon(picture)
 
     def line(*points):
         path = QPainterPath(QPointF(*points[0]))
@@ -159,7 +207,7 @@ QFrame#sidebar { background: $sidebar; border-right: 1px solid $line; }
 QLabel#brand { font-size: 24px; font-weight: 750; }
 QLabel#brandHint { color: $muted; font-size: 12px; }
 QLabel#navHeading { color: $muted; font-size: 11px; font-weight: 650; }
-QLabel#headline { font-size: 36px; font-weight: 720; }
+QLabel#headline { font-size: 27px; font-weight: 700; }
 QLabel#dialogTitle { font-size: 23px; font-weight: 700; padding-bottom: 5px; }
 QLabel#sectionTitle { font-size: 16px; font-weight: 660; }
 QLabel#muted, QLabel#status { color: $muted; }
@@ -170,7 +218,7 @@ QLabel#emptyTitle { font-size: 22px; font-weight: 680; background: transparent; 
 QLabel#emptyIcon { background: $accent_soft; border: 1px solid $select_border; border-radius: 20px; }
 QFrame#metric, QFrame#panel { background: $panel; border: 1px solid $line; border-radius: 12px; }
 QFrame#metric QLabel { background: transparent; }
-QLabel#metricValue { font-size: 24px; font-weight: 680; }
+QLabel#metricValue { font-size: 21px; font-weight: 680; }
 QLabel#metricUnit { color: $muted; font-size: 13px; padding-bottom: 2px; }
 QLabel#metricLabel { color: $muted; font-size: 13px; font-weight: 550; }
 QLabel#metricFoot { color: $muted; font-size: 12px; }
@@ -187,7 +235,7 @@ QPushButton#primary:hover { background: $primary_hover; border-color: $primary_h
 QPushButton#primary:disabled { background: $disabled_fill; border-color: $line; color: $disabled; }
 QPushButton#nav { background: transparent; border: 1px solid transparent; text-align: left; padding: 8px 11px; }
 QPushButton#nav:hover { background: $hover; }
-QPushButton#nav:checked { background: $select; border-color: $select_border; color: $accent; }
+QPushButton#nav:checked { background: $select; border-left: 3px solid $accent; padding-left: 9px; color: $accent; font-weight: 600; }
 QPushButton#toolbar { padding: 5px 8px; min-width: 17px; }
 QPushButton#statusButton { background: transparent; border-color: transparent; color: $muted; padding: 4px 8px; }
 QPushButton#statusButton:hover { background: $hover; }
@@ -202,13 +250,22 @@ QMenu::separator { height: 1px; background: $line; margin: 4px 9px; }
 QTableView, QTreeWidget { background: $panel; alternate-background-color: $alternate; border: 1px solid $line;
                            border-radius: 6px; selection-background-color: $select; selection-color: $text; outline: 0; }
 QTableView#transfers, QTableView#detailTable { border: none; border-radius: 0; background: $panel; }
+QPushButton#nav:focus, QPushButton#statusButton:focus, QPushButton#toolbar:focus { border-color: $accent; }
+QPushButton#primary:focus { border-color: $text; }
+QTableView:focus, QTableView#transfers:focus, QTableView#detailTable:focus, QTreeWidget:focus { border: 1px solid $accent; }
 QHeaderView { background: $header; }
 QHeaderView::section { background: $header; color: $muted; padding: 7px 9px; border: none;
                        border-top: 1px solid $line; border-bottom: 1px solid $line; font-size: 12px; font-weight: 640; }
 QTableView::item { padding: 0 8px; border-bottom: 1px solid $line; }
 QTreeWidget::item { padding: 9px 5px; }
+QTreeWidget#settingsNav { background: $sidebar; padding: 5px; border-radius: 10px; }
+QTreeWidget#settingsNav::item { padding: 8px; border-radius: 6px; }
+QTreeWidget#settingsNav::item:hover { background: $hover; }
+QTreeWidget#settingsNav::item:selected { background: $select; color: $accent; font-weight: 600; }
+QFrame#settingsPage { background: $panel; border: 1px solid $line; border-radius: 10px; }
+QTableView#transfers::item:hover:!selected { background: $hover; }
 QTreeWidget::item:selected { background: $select; color: $accent; }
-QTabBar::tab { background: transparent; color: $muted; padding: 10px 14px; border-bottom: 2px solid transparent; }
+QTabBar::tab { background: transparent; color: $muted; padding: 9px 10px; border-bottom: 2px solid transparent; }
 QTabBar::tab:selected { color: $accent; border-bottom-color: $accent; font-weight: 660; }
 QTabBar::tab:hover { color: $text; }
 QScrollBar:vertical { width: 10px; border: 0; background: $input; }

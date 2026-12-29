@@ -1,4 +1,6 @@
 from math import ceil
+from contextlib import ExitStack
+import socket
 from .revisions import source_page, comment_url, scan_files, RevisionSupport
 from collections import Counter, defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -21,7 +23,12 @@ from .disk_space import existing_directory, inspect_space, payload_size
 from .ip_filter import build_filter, load_ranges, manual_addresses
 from .library import export_library, import_library
 from .network_mode import speed_policy
+from .diagnostics import Monitor
 from .postprocess import Completion, rendered_files, rendered_subfolder, safe_relative, template_fields
+from . import organize
+from . import threats
+from . import vpn
+from .threat_text import TEXT as SECURITY
 from .storage import Storage, Transfer
 from .streaming import MEDIA_TYPES, Playback, file_piece_priority
 from .swarm_merge import MergePlan, donor_paths, make_plan, verified_batch
@@ -50,6 +57,8 @@ class Row:
     source_change: tuple = ()
     eta: int = 0
     page: str = ""
+    findings: tuple = ()
+    scanning: bool = False
 
 
 @dataclass
@@ -65,16 +74,47 @@ class MergeJob:
     merged: int = 0
 
 
+def first_listen_port(preferred, ipv6):
+    """Probe local binds only, keeping each socket reserved until the set is complete."""
+    families = [(socket.AF_INET, "0.0.0.0")]
+    if ipv6 and socket.has_ipv6:
+        families.append((socket.AF_INET6, "::"))
+    for attempt in range(17):
+        port = preferred if not attempt else 0
+        try:
+            with ExitStack() as stack:
+                for family, address in families:
+                    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+                        sock = stack.enter_context(socket.socket(family, kind))
+                        if platform == "win32":
+                            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                        if family == socket.AF_INET6:
+                            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                        sock.bind((address, port))
+                        port = sock.getsockname()[1]
+                return port
+        except OSError:
+            continue
+    # Leave actual errors to libtorrent and the connection diagnostics.
+    return preferred
+
+
 class Engine(RevisionSupport):
     def __init__(self, profile: Path, notify: Callable[[str], None], network_overrides=None, *, portable_root=None):
         self.store = Storage(profile, portable_root)
+        fresh = self.store.get("settings") is None
         self.settings = self.store.settings()
+        if fresh and not network_overrides and not self.settings.vpn_interface:
+            port = first_listen_port(self.settings.port, self.settings.listen_ipv6)
+            self.settings = replace(self.settings, port=port)
+            self.store.save_settings(self.settings)
         self.notify = notify
         self.overrides = network_overrides or {}
         self.dht_refresh_pending = self.overrides.get("enable_dht", self.settings.dht)
         self.records = {item.key: item for item in self.store.transfers()}
         self.traffic = Traffic(self.store, self.records.values())
         self.playback = None
+        self.lan_reads = {}
         self.playback_checkpoint_pieces = {}
         self.handles = {}
         self.active = set()
@@ -95,6 +135,7 @@ class Engine(RevisionSupport):
         self.manual_alt = None
         self.applied_speed = None
         self.connection = None
+        self.activity = (False, False)
         self.network_pending = self.settings.network_mode == "auto"
         self.network_paused = False
         self.last_resume = monotonic()
@@ -108,9 +149,15 @@ class Engine(RevisionSupport):
         self.quota_paused = False
         self.quota_level = 0
         self.scans = {}
+        self.scan_kinds = {}
+        self.reports = {}
+        self.load_reports()
         self.scanned = set()
         self.listen_error = ""
+        self.diagnostics = Monitor()
         self.quota_usage = (0, 0)
+        from .subtitles import Queue
+        self.subtitles = Queue()
         self.scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mrtor-scan")
         self.executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="mrtor-rss")
         self.feed_due = {}
@@ -119,7 +166,12 @@ class Engine(RevisionSupport):
         self.item_jobs = {}
         self.item_checked = {}
         self.item_cursor = {}
+        self.guard = None
+        self.tunnel = None
         self.session = self._create_session()
+        if self.settings.vpn_interface:
+            self.guard = vpn.Guard(self.settings.vpn_interface, self.session)
+            self.network_paused = True
         for key, data in self.store.db.execute("SELECT key,candidate FROM feed_origin WHERE candidate IS NOT NULL"):
             if key in self.records:
                 try:
@@ -142,7 +194,7 @@ class Engine(RevisionSupport):
     def ordered(self):
         return sorted(self.records.values(), key=lambda item: item.position)
 
-    def network_settings(self):
+    def network_settings(self, adapter=None):
         conf = self.settings
         listeners = [f"0.0.0.0:{conf.port}"]
         if conf.listen_ipv6:
@@ -151,7 +203,11 @@ class Engine(RevisionSupport):
         # Use file reads and writes for Windows payloads up to 32 TiB. Mapped, resident
         # download pages otherwise grow the client's working set as transfers progress.
         disk = {"mmap_file_size_cutoff": 2**31 - 1} if platform == "win32" else {}
-        return {
+        options = {
+            "outgoing_interfaces": "", "enable_incoming_tcp": True, "enable_outgoing_tcp": True,
+            "enable_incoming_utp": True, "enable_lsd": True, "enable_ip_notifier": True,
+            "listen_system_port_fallback": True,
+            "dht_bootstrap_nodes": lt.default_settings()["dht_bootstrap_nodes"],
             "listen_interfaces": ",".join(listeners),
             "enable_dht": conf.dht, "enable_upnp": conf.upnp, "enable_natpmp": conf.natpmp,
             "enable_outgoing_utp": conf.outgoing_utp,
@@ -160,13 +216,32 @@ class Engine(RevisionSupport):
             "max_queued_disk_bytes": 8 * 1024 * 1024, "ignore_limits_on_local_network": False,
             "close_redundant_connections": not self.keep_metadata_peers,
             "alert_mask": int(lt.alert.category_t.error_notification | lt.alert.category_t.status_notification
-                              | lt.alert.category_t.storage_notification),
+                              | lt.alert.category_t.storage_notification | lt.alert.category_t.port_mapping_notification
+                              | lt.alert.category_t.peer_notification),
             **disk, **self.overrides,
         }
+        if conf.vpn_interface:
+            options.update(vpn.policy(adapter or self.tunnel, conf.port))
+        return options
+
+    def _hold_vpn(self):
+        if self.tunnel:
+            self.diagnostics = Monitor()
+        self.tunnel = None
+        self.network_paused = True
+        if self.playback:
+            self.stop_playback()
+        for key in self.active:
+            self.handles[key].pause()
+        self.active.clear()
+
+    def refresh_vpn(self):
+        if self.guard:
+            self.tunnel = self.guard.refresh(self.network_settings, self._hold_vpn)
 
     def _create_session(self):
         payload = self.store.get("session")
-        if payload:
+        if payload and not self.settings.vpn_interface:
             try:
                 params = lt.read_session_params(payload)
                 params.settings = self.network_settings()
@@ -184,20 +259,46 @@ class Engine(RevisionSupport):
             self.settings, theme=settings.theme, language=settings.language, preallocate=settings.preallocate,
             search_sources=settings.search_sources,
             web_enabled=settings.web_enabled, web_host=settings.web_host, web_port=settings.web_port,
+            web_otp_secret=settings.web_otp_secret, web_token_digest=settings.web_token_digest,
+            web_token_expires=settings.web_token_expires,
             web_allow=settings.web_allow, web_user=settings.web_user, web_password_hash=settings.web_password_hash)
-        update_filter = ((settings.peers_ipv6, settings.blocked_peers, ranges)
+        old_interface = self.settings.vpn_interface
+        update_filter = old_interface != settings.vpn_interface or ((settings.peers_ipv6, settings.blocked_peers, ranges)
                          != (self.settings.peers_ipv6, self.settings.blocked_peers, self.ip_ranges))
+        if (settings.scan_completed, settings.inspect_completed) != (self.settings.scan_completed, self.settings.inspect_completed):
+            self.scanned.clear()
+        if settings.vpn_interface and not old_interface:
+            jobs = list(self.feed_jobs.values()) + [job for _, job in self.item_jobs.values()]
+            if any(not job.done() for job in jobs) or any(k.startswith("vt-") for k in self.scan_kinds.values()):
+                raise ValueError(vpn.labels(settings.language)[5])
+        reset_network = any(getattr(self.settings, k) != getattr(settings, k)
+                            for k in ("port", "listen_ipv6", "upnp", "natpmp", "vpn_interface"))
         self.store.save_settings(settings)
         self.settings = self.store.settings()
+        if reset_network:
+            self.diagnostics = Monitor()
+            self.listen_error = ""
+        if not other_settings_unchanged and (old_interface or self.settings.vpn_interface):
+            if self.guard:
+                self.guard.close()
+                self.guard = None
+            else:
+                self.session.pause()
+                self.session.apply_settings(vpn.policy(None, 0))
+            self._hold_vpn()
+            if self.settings.vpn_interface:
+                self.guard = vpn.Guard(self.settings.vpn_interface, self.session)
         self.ip_ranges = ranges
         if update_filter:
-            self.session.set_ip_filter(build_filter(ranges, blocked, settings.peers_ipv6))
+            self.session.set_ip_filter(build_filter(ranges, blocked, settings.peers_ipv6 and not settings.vpn_interface))
         if other_settings_unchanged:
             return
         network = self.network_settings()
         if network["enable_dht"] != old_dht:
             self.dht_refresh_pending = network["enable_dht"]
         self.session.apply_settings(network)
+        if old_interface and not self.settings.vpn_interface:
+            self.session.resume()
         if self.settings.encryption != old_encryption and self.settings.encryption != lt.enc_policy.enabled:
             self._reconnect_incompatible_peers()
         for handle in self.handles.values():
@@ -229,7 +330,7 @@ class Engine(RevisionSupport):
 
     def _apply_ip_filter(self):
         self.session.set_ip_filter(build_filter(self.ip_ranges, manual_addresses(self.settings.blocked_peers),
-                                               self.settings.peers_ipv6))
+                                               self.settings.peers_ipv6 and not self.settings.vpn_interface))
 
     def ban_peer(self, address):
         blocked = manual_addresses(f"{self.settings.blocked_peers}, {address}")
@@ -483,6 +584,7 @@ class Engine(RevisionSupport):
                           max((item.position for item in self.records.values()), default=-1) + 1,
                           preallocate=self.settings.preallocate if preallocate is None else preallocate,
                           priority=priority, sequential=sequential, completion=completion or Completion())
+        record.completion.auto_sort = self.settings.media_sort
         disk_error = None
         try:
             self._check_disk(record, params.ti)
@@ -597,6 +699,7 @@ class Engine(RevisionSupport):
 
     def _forget(self, key):
         self.store.remove(key)
+        self.clear_report(key)
         self.records.pop(key)
         self.source_paths.pop(key, None)
         self.source_stats.pop(key, None)
@@ -663,6 +766,7 @@ class Engine(RevisionSupport):
             for path in paths:
                 self._check_delete_path(path)
                 path.unlink(missing_ok=True)
+            self.clear_report(key)
             if forget:
                 self._forget(key)
                 self.notify(f"Раздача и файлы удалены. {record.name}")
@@ -682,10 +786,13 @@ class Engine(RevisionSupport):
     def change(self, key: str, action: str, value=None):
         record = self.records[key]
         handle = self.handles.get(key)
-        if key in self.scans and action in ("delete_files", "remove_with_files", "remove", "recheck"):
+        if key in self.scans and action in ("delete_files", "remove_with_files", "remove", "recheck", "files", "scan", "vt", "merge"):
             raise ValueError("Дождитесь антивирусной проверки")
         if key in self.file_deletions:
             raise ValueError("Дождитесь удаления файлов")
+        if action in ("scan", "vt"):
+            self.start_scan(record, value if action == "vt" else None, manual=True)
+            return
         if action == "merge":
             self.start_merge(key)
             return
@@ -756,11 +863,13 @@ class Engine(RevisionSupport):
         if handle is None:
             raise ValueError("Раздачу нужно восстановить перед этой операцией")
         if action == "recheck":
+            self.scanned.discard(key)
             if self.is_streaming(key):
                 self.stop_playback()
             handle.force_recheck()
             self.store.event(key, "Запущена перепроверка файлов")
         elif action == "files":
+            self.scanned.discard(key)
             if key in self.awaiting_metadata and handle.torrent_file():
                 self._metadata(key, priorities=value)
             else:
@@ -770,9 +879,14 @@ class Engine(RevisionSupport):
             self.request_resume(key)
 
     def _apply_speed(self):
-        alternate, down, up, profile, paused = speed_policy(self.settings, self.connection, self.manual_alt)
+        alternate, down, up, profile, paused = speed_policy(self.settings, self.connection, self.manual_alt, activity=self.activity)
+        if self.settings.bot_enabled and not self.settings.vpn_interface:
+            down = min(filter(None, (down, self.settings.bot_down)), default=0)
+            up = min(filter(None, (up, self.settings.bot_up)), default=0)
         if self.settings.network_mode == "auto" and self.network_pending:
             profile, paused = "pending", True
+        if self.settings.vpn_interface and not self.tunnel:
+            paused = True
         self.network_paused = paused
         if paused and self.playback is not None:
             self.stop_playback()
@@ -884,6 +998,8 @@ class Engine(RevisionSupport):
             if status is None or record.stopped or status.errc.value() or record.move_target and key not in self.moves_in_progress:
                 continue
             complete = status.is_finished and key not in self.awaiting_metadata
+            if complete and (key in self.scans or self.needs_scan(record) or self.defender_blocked(key)) and not self.is_streaming(key):
+                continue
             category = categories.get(record.category)
             global_cap = self.settings.seeds if complete else self.settings.downloads
             category_cap = (category.seeds if complete else category.downloads) if category else 0
@@ -945,24 +1061,62 @@ class Engine(RevisionSupport):
             return False
         return True
 
+    def start_scan(self, record, vt=None, manual=False):
+        if vt is not None and self.settings.vpn_interface:
+            raise ValueError(vpn.labels(self.settings.language)[4])
+        key = record.key
+        handle = self.handles.get(key)
+        if (not handle or not handle.status().is_finished or record.move_target or record.completion.pending
+                or key in self.renaming or key in self.awaiting_metadata or key in self.moves_in_progress):
+            raise ValueError(SECURITY[self.settings.language][15])
+        info = handle.torrent_file()
+        if info is None:
+            raise ValueError(SECURITY[self.settings.language][15])
+        files = info.orig_files()
+        priorities = handle.get_file_priorities()
+        paths = {i: record.completion.renamed.get(i, files.file_path(i)) for i in range(files.num_files())
+                 if priorities[i] and not files.file_flags(i) & (lt.file_storage.flag_pad_file | lt.file_storage.flag_symlink)}
+        if not paths and not manual:
+            self.scanned.add(key)
+            return
+        if not paths or (vt is not None and vt[0] not in paths):
+            raise ValueError(SECURITY[self.settings.language][15])
+        if vt is None:
+            self.scans[key] = self.scan_pool.submit(threats.scan, record.path, list(paths.values()),
+                                                    manual or self.settings.inspect_completed,
+                                                    scan_files if self.settings.scan_completed else None)
+            self.scan_kinds[key] = "local"
+        else:
+            index, api_key = vt
+            self.scans[key] = self.scan_pool.submit(threats.lookup, record.path, paths[index], api_key)
+            self.scan_kinds[key] = f"vt-{index}"
+        self.store.event(key, SECURITY[self.settings.language][1])
+
+    def needs_scan(self, record):
+        key = record.key
+        return ((self.settings.inspect_completed or self.settings.scan_completed)
+                and key not in self.scanned and not record.move_target and not record.completion.pending
+                and key not in self.renaming and key not in self.errors)
+
+    def defender_blocked(self, key):
+        return (self.settings.scan_completed and
+                (2, 9, "Microsoft Defender") in self.reports.get(key, {}).get("local", ()))
+
     def _finished(self, record, status):
         key = record.key
+        if self.needs_scan(record) and key not in self.scans:
+            try:
+                self.start_scan(record)
+            except (ValueError, RuntimeError, OSError) as exc:
+                self._record_error(key, str(exc))
+                return
+        if key in self.scans:
+            return
         if key not in self.complete:
             self.complete.add(key)
             self.store.event(key, "Загрузка выбранных файлов завершена")
             self.request_resume(key)
-        if (self.settings.scan_completed and key not in self.scanned and not record.move_target
-                and not record.completion.pending
-                and key not in self.renaming and key not in self.errors and key not in self.scans):
-            handle = self.handles[key]
-            scan_info = handle.torrent_file()
-            files = scan_info.files()
-            priorities = handle.get_file_priorities()
-            paths = [record.completion.renamed.get(i, files.file_path(i)) for i in range(files.num_files())
-                     if priorities[i] and not files.file_flags(i) & (lt.file_storage.flag_pad_file | lt.file_storage.flag_symlink)]
-            self.scans[key] = self.scan_pool.submit(scan_files, record.path, paths)
-            self.store.event(key, "Запущена антивирусная проверка")
-        if key in self.scans:
+        if self.risk(key) >= 2:
             return
         if not status.is_seeding or record.move_target or key in self.errors or key in self.renaming:
             return
@@ -971,7 +1125,8 @@ class Engine(RevisionSupport):
                 self._rename_completed_file(record)
             return
         category = self.settings.category(record.category)
-        dest = category.completed or self.settings.completed_path
+        auto = record.completion.auto_sort and self.settings.media_sort
+        dest = category.completed or self.settings.completed_path or (record.path if auto else "")
         if not dest:
             return
         try:
@@ -983,8 +1138,16 @@ class Engine(RevisionSupport):
             if target.resolve() != target:
                 raise ValueError(f"Недопустимый путь постобработки. {target}")
             handle = self.handles[key]
-            plan = rendered_files(name_mask, handle.torrent_file(), fields)
+            if auto:
+                diff = organize.plan(record, handle.torrent_file(), self.settings.language,
+                                     name_mask, status.completed_time)
+                plan = {i: new for i, (_, new) in diff.items()}
+            else:
+                plan = rendered_files(name_mask, handle.torrent_file(), fields)
             self._check_completion_plan(record, target, plan)
+            if auto:
+                record.completion.before_sort = {i: old for i, (old, _) in diff.items()}
+                record.completion.auto_sort = False
             if target == Path(record.path):
                 if plan:
                     record.moved = True
@@ -1005,6 +1168,31 @@ class Engine(RevisionSupport):
                 record.completion.pending = {}
             self.store.update(record)
             self._record_error(key, f"Ошибка перемещения. {exc}")
+
+    def media_plan(self, key, title, undo, expected=None):
+        record = self.records.get(key)
+        handle = self.handles.get(key)
+        status = handle.status() if handle else None
+        if (not record or not status or not status.is_seeding or record.stopped or record.move_target or self.risk(key) >= 2
+                or record.completion.pending or key in self.errors or key in self.scans
+                or key in self.file_deletions or key in self.renaming or key not in self.complete):
+            raise ValueError(organize.LABELS[self.settings.language][9])
+        mask = record.completion.filename or self.settings.category(record.category).finish_name
+        diff = organize.plan(record, handle.torrent_file(), self.settings.language, mask,
+                             status.completed_time, title, undo)
+        plan = {i: new for i, (_, new) in diff.items()}
+        self._check_completion_plan(record, Path(record.path), plan)
+        preview = (record.path, diff)
+        if expected is not None:
+            if not plan or expected != preview:
+                raise ValueError(organize.LABELS[self.settings.language][9])
+            record.completion.before_sort = {} if undo else {i: old for i, (old, _) in diff.items()}
+            record.completion.pending = plan
+            record.completion.auto_sort = False
+            record.moved = True
+            self.store.update(record)
+            self._rename_completed_file(record)
+        return preview
 
     def _check_completion_plan(self, record, folder, plan):
         names = {normcase(str(Path(name))) for name in self.file_paths[record.key]}
@@ -1143,10 +1331,25 @@ class Engine(RevisionSupport):
                             handle.force_dht_announce()
                 continue
             if isinstance(alert, lt.read_piece_alert):
+                if self.lan_reads:
+                    pending = self.lan_reads.pop((alert.handle, int(alert.piece)), [])
+                    for future in pending:
+                        if future.set_running_or_notify_cancel():
+                            if alert.ec.value():
+                                future.set_exception(OSError(alert.message()))
+                            else:
+                                future.set_result(bytes(alert.buffer))
                 if self.playback is not None and self.playback.handle == alert.handle:
                     self.playback.receive(alert)
                 continue
+            if isinstance(alert, (lt.portmap_alert, lt.portmap_error_alert, lt.external_ip_alert,
+                                  lt.incoming_connection_alert)):
+                self.diagnostics.observe(alert)
+                continue
             if isinstance(alert, lt.listen_failed_alert):
+                if (self.settings.port and alert.port and alert.port != self.settings.port
+                        and not self.settings.vpn_interface and not self.overrides):
+                    continue
                 self.listen_error = alert.message()
                 self.notify(f"Не удалось открыть входящий порт. {alert.message()}")
             if not isinstance(alert, (lt.save_resume_data_alert, lt.save_resume_data_failed_alert,
@@ -1204,6 +1407,7 @@ class Engine(RevisionSupport):
                 self._record_error(key, f"Ошибка перемещения. {alert.message()}")
 
     def update(self) -> list[Row]:
+        self.refresh_vpn()
         self.traffic.poll(self.session)
         self.read_alerts()
         self.check_quota()
@@ -1241,6 +1445,7 @@ class Engine(RevisionSupport):
             super_seeding = self._apply_seed_goal(record, status, tag_rules)
             rows.append(self._row(record, self._state(record, status), status, self.errors.get(record.key, ""),
                                   super_seeding))
+        self.subtitles.poll(self)
         now = monotonic()
         if now - self.last_resume >= 30:
             self.last_resume = now
@@ -1270,6 +1475,8 @@ class Engine(RevisionSupport):
     def _state(self, record, status):
         if record.key in self.errors:
             return "error"
+        if record.key in self.scans:
+            return "checking"
         if record.key in self.moves_in_progress or record.key in self.renaming:
             return "moving"
         if record.stopped:
@@ -1304,7 +1511,8 @@ class Engine(RevisionSupport):
                    status.num_peers if status else 0, max(0, status.num_seeds) if status else 0,
                    selected and status.is_finished, error,
                    record.priority, record.sequential, self.is_streaming(record.key), super_seeding,
-                   self.source_changes.get(record.key, ()), eta, self.pages.get(record.key, ""))
+                   self.source_changes.get(record.key, ()), eta, self.pages.get(record.key, ""),
+                   self.findings(record.key), record.key in self.scans)
 
     def details(self, key, tab):
         record = self.records.get(key)
@@ -1355,6 +1563,10 @@ class Engine(RevisionSupport):
         handle.set_priority(weight)
 
     def prepare_playback(self, key, index):
+        if self.defender_blocked(key):
+            raise ValueError(SECURITY[self.settings.language][2] + " · Microsoft Defender")
+        if self.risk(key) == 3:
+            raise ValueError(SECURITY[self.settings.language][3])
         if self.quota_paused:
             raise ValueError("Лимит трафика исчерпан. Очередь приостановлена")
         if self.network_paused:
@@ -1504,6 +1716,8 @@ class Engine(RevisionSupport):
         self.watch_samples = samples
 
     def poll_feeds(self):
+        if self.settings.vpn_interface:
+            return
         enabled = {feed.url: feed for feed in self.settings.feeds if feed.enabled}
         for url, future in list(self.feed_jobs.items()):
             if not future.done():
@@ -1586,6 +1800,10 @@ class Engine(RevisionSupport):
             self.notify(f"RSS · {url}. {detail}")
 
     def begin_shutdown(self):
+        self.subtitles.options = None
+        if self.guard:
+            self.guard.close()
+            self.guard = None
         self.resume_failures.clear()
         self._stop_merge(report=False)
         self.stop_playback()
@@ -1597,6 +1815,10 @@ class Engine(RevisionSupport):
             self.request_resume(key, flush=True)
 
     def close(self):
+        self.subtitles.options = None
+        if self.guard:
+            self.guard.close()
+            self.guard = None
         self.stop_playback()
         self.read_alerts()
         try:

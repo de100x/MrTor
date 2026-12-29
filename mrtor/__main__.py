@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import __version__
 from .config import PORTABLE_DOWNLOADS
-from .i18n import set_language, tr, translate_message
+from .i18n import localized, set_language, system_language, tr, translate_message
 from .storage import DATABASE, LEGACY_DATABASE
 from .theme import apply_theme
 from .update_dialog import PortableUpdates
@@ -117,6 +117,27 @@ def main(argv=None):
     if portable_root is not None and sys.platform == "win32":
         if len(args) == 4 and args[0] == "--mrtor-apply-update":
             return apply_update(*args[1:])
+        if args == ["--mrtor-webgl-probe"]:
+            from PySide6.QtCore import Qt
+            from .media_dialog import Spectrum
+            QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
+            app = QApplication([sys.argv[0]])
+            widget = Spectrum(None)
+            widget.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+            widget.show()
+            widget.enable_fluid()
+            if widget.fluid is None:
+                return 4
+            def check_gl():
+                if widget.pulse.isActive():
+                    widget.fluid.page().runJavaScript(
+                        "tick([1,0,0,0,1,0,0,0,1]) && gl.getError() === 0",
+                        lambda ok: app.exit(0 if ok else 5))
+                else:
+                    QTimer.singleShot(100, check_gl)
+            QTimer.singleShot(100, check_gl)
+            QTimer.singleShot(15000, lambda: app.exit(6))
+            return app.exec()
         if len(args) == 2 and args[0] == "--mrtor-update-probe":
             app = QApplication([sys.argv[0]])
             if args[1] != __version__ or not app.platformName():
@@ -130,26 +151,29 @@ def main(argv=None):
         from .plugin_host import main as plugin_main
 
         return plugin_main(*args[1:])
-    parser = argparse.ArgumentParser(prog="mrtor", description="MrTor — BitTorrent-клиент")
-    parser.add_argument("--profile", type=Path, help="Папка профиля")
-    parser.add_argument("--minimized", action="store_true", help="Запустить в трее")
+    locale = system_language()
+    parser = argparse.ArgumentParser(prog="mrtor", description=localized("MrTor — BitTorrent-клиент", locale))
+    parser.add_argument("--profile", type=Path, help=localized("Папка профиля", locale))
+    parser.add_argument("--minimized", action="store_true", help=localized("Запустить в трее", locale))
     parser.add_argument("--mrtor-update-status", default="", help=argparse.SUPPRESS)
     parser.add_argument("--version", action="version", version=f"MrTor {__version__}")
     parser.add_argument("--add", action="append", default=[], metavar="SOURCE",
-                        help="Добавить .torrent, magnet: или mrtor://. Можно указать несколько раз.")
-    parser.add_argument("sources", nargs="*", help="Файлы .torrent или ссылки magnet: и mrtor://")
+                        help=localized("Добавить", locale) + " (.torrent, magnet:, mrtor://) · --add SOURCE [--add SOURCE …]")
+    parser.add_argument("sources", nargs="*", help=localized("Источник раздачи", locale) + " (.torrent, magnet:, mrtor://)")
     url_arguments = None
     if "--open-url" in args:
         index = args.index("--open-url")
         args, url_arguments = args[:index], args[index + 1:]
     options = parser.parse_args(args)
+    from PySide6.QtCore import Qt
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication([sys.argv[0]])
     app.setApplicationName("MrTor")
     app.setApplicationDisplayName("MrTor")
     app.setApplicationVersion(__version__)
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
-    set_language("ru")
+    set_language(system_language())
     apply_theme("dark")
     try:
         sources = _launch_sources([*options.sources, *options.add], url_arguments)
@@ -186,6 +210,8 @@ def main(argv=None):
     worker.moveToThread(thread)
     thread.started.connect(worker.start)
     worker.ready.connect(window.receive_settings)
+    if updates is not None and not options.minimized:
+        worker.ready.connect(updates.welcome)
     worker.settings_changed.connect(window.receive_settings)
     worker.notification.connect(window.notify)
     worker.snapshot.connect(window.snapshot)
@@ -198,6 +224,7 @@ def main(argv=None):
     worker.space_checked.connect(window.space_checked)
     worker.statistics.connect(window.statistics_ready)
     worker.search_finished.connect(window.search_finished)
+    worker.playback_context.connect(window.set_playback_context)
     worker.playback_url.connect(window.open_playback)
     failures = []
     checkpoints = []
@@ -206,6 +233,7 @@ def main(argv=None):
     if updates is not None and options.mrtor_update_status:
         worker.ready.connect(lambda _: updates.status(options.mrtor_update_status))
     window.command.connect(worker.command)
+    window.lan_request.connect(worker.service_request)
     window.closing.connect(worker.shutdown)
     worker.stopped.connect(thread.quit)
     thread.finished.connect(worker.deleteLater)

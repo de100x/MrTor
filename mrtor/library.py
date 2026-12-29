@@ -13,20 +13,22 @@ MAX_LIBRARY_SIZE = 256 * 1024 * 1024
 FORMAT = "mrtor-library"
 
 
+def encode_transfer(record):
+    item = asdict(record)
+    item["source"] = base64.b64encode(record.source).decode("ascii")
+    if record.resume is not None:
+        item["resume"] = base64.b64encode(record.resume).decode("ascii")
+    return item
+
+
 def export_library(path: Path, records: list[Transfer]):
-    def encode(record):
-        item = asdict(record)
-        item["source"] = base64.b64encode(record.source).decode("ascii")
-        if record.resume is not None:
-            item["resume"] = base64.b64encode(record.resume).decode("ascii")
-        return item
 
     with NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=".mrtor-", suffix=".tmp",
                             delete=False) as stream:
         temporary = Path(stream.name)
     try:
         with temporary.open("w", encoding="utf-8") as stream:
-            json.dump({"format": FORMAT, "version": 1, "transfers": [encode(record) for record in records]},
+            json.dump({"format": FORMAT, "version": 1, "transfers": [encode_transfer(record) for record in records]},
                       stream, ensure_ascii=False, indent=2)
         if temporary.stat().st_size > MAX_LIBRARY_SIZE:
             raise ValueError("Файл списка раздач больше 256 МиБ")
@@ -48,12 +50,12 @@ def import_library(path: Path) -> list[Transfer]:
         items = document["transfers"]
         if not isinstance(items, list):
             raise ValueError
-        return [_decode(item) for item in items]
+        return [decode_transfer(item) for item in items]
     except (AttributeError, KeyError, TypeError, ValueError, binascii.Error) as exc:
         raise ValueError("Файл не является поддерживаемым списком раздач MrTor") from exc
 
 
-def _decode(item):
+def decode_transfer(item):
     if not isinstance(item, dict) or not all(isinstance(item[key], str)
             for key in ("key", "name", "source_type", "source", "path", "category", "move_target")):
         raise ValueError

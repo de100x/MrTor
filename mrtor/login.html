@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="theme-color" content="#10141d">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<script defer src="/pwa.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MrTor · WebUI</title>
+<style>
+:root {color-scheme:dark;font:16px system-ui,sans-serif;background:#0d151f;color:#f0f5fa}
+body {margin:0;padding:clamp(16px,7vw,80px) 16px}
+main {max-width:360px;margin:auto;background:#172534;padding:clamp(18px,4vw,36px);border:1px solid #35485a;border-radius:16px}
+h1 {margin:0;color:#6ef2cd}
+form {display:grid;gap:16px}
+input,button {box-sizing:border-box;width:100%;margin-top:6px;min-height:44px;background:#111d29;color:inherit;font:inherit;border:1px solid #637790;padding:9px 12px;border-radius:8px}
+button {cursor:pointer;font-weight:650;color:#082920;background:#6ef2cd}
+button:disabled {opacity:.55}
+:focus-visible {outline:3px solid #6ef2cd;outline-offset:3px}
+#notice {color:#ffd090;min-height:1.5em;margin:0}
+</style>
+<main>
+<h1>MrTor</h1>{{language_picker}}
+<form id="signin" method="post" action="/login">
+<label><span id="userLabel"></span><input name="user" autocomplete="username" required></label>
+<label><span id="passwordLabel"></span><input name="password" type="password" autocomplete="current-password" required></label>
+<label {{otp}}><span id="codeLabel"></span><input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label>
+<button id="submit"></button><p role="alert" id="notice"></p>
+</form>
+</main>
+<script>
+const labels = {
+ru:['Имя пользователя','Пароль','Код из приложения (6 цифр)','Войти','Проверьте данные для входа','Слишком много попыток. Повторите через 5 минут.'],
+en:['Username','Password','Authenticator code (6 digits)','Sign in','Check your sign-in details','Too many attempts. Try again in 5 minutes.'],
+de:['Benutzername','Passwort','App-Code (6 Ziffern)','Anmelden','Anmeldedaten prüfen','Zu viele Versuche. In 5 Minuten erneut versuchen.'],
+es:['Usuario','Contraseña','Código de la aplicación (6 dígitos)','Iniciar sesión','Revisa tus datos de acceso','Demasiados intentos. Espera 5 minutos.'],
+tr:['Kullanıcı adı','Parola','Uygulama kodu (6 hane)','Giriş yap','Giriş bilgilerini kontrol edin','Çok fazla deneme. 5 dakika bekleyin.'],
+fr:['Identifiant','Mot de passe','Code de l’application (6 chiffres)','Connexion','Vérifiez vos identifiants','Trop de tentatives. Réessayez dans 5 minutes.'],
+'pt-BR':['Usuário','Senha','Código do aplicativo (6 dígitos)','Entrar','Confira os dados de acesso','Muitas tentativas. Aguarde 5 minutos.'],
+pl:['Użytkownik','Hasło','Kod z aplikacji (6 cyfr)','Zaloguj się','Sprawdź dane logowania','Zbyt wiele prób. Odczekaj 5 minut.'],
+it:['Nome utente','Password','Codice dell’app (6 cifre)','Accedi','Verifica i dati di accesso','Troppi tentativi. Attendi 5 minuti.']
+}[document.documentElement.lang];
+const form=document.getElementById('signin');
+const button=document.getElementById('submit');
+const message=document.getElementById('notice');
+['userLabel','passwordLabel','codeLabel','submit'].forEach((id,i)=>document.getElementById(id).textContent=labels[i]);
+form.elements.code.required=!form.elements.code.parentElement.hidden;
+form.onsubmit=async event=>{
+  event.preventDefault();
+  button.disabled=true;
+  message.textContent='';
+  try {
+    const response=await fetch('/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+    if(response.status===204){location.reload();return}
+    message.textContent=response.status===429?labels[5]:labels[4];
+    form.elements.code.value='';
+  } catch {message.textContent=labels[4]}
+  finally {button.disabled=false}
+};
+</script>
+</html>

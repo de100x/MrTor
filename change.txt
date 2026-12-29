@@ -1,0 +1,228 @@
+[EN] MrTor v2.0.0
+
+First launch checks TCP and UDP port availability. Changing the port clears the previous binding warning.
+
+Updates preserve compatible WebGL files and ask before downloading a replacement.
+
+Daily version checks, OldSchool and RetroAmp themes, offline release guides, player controls, PNG snapshots, audio playlists and optional WebGL 2 fluid visualization (separate Qt WebEngine download) with a spectrum fallback.
+
+Telegram commands and notifications use the allowed IDs. Following @MrTor_channel is optional.
+
+Added an optional Paswo link to generate a 12-character password for WebUI and profile sync.
+
+Fixed language initialization before Qt startup and refreshed downloader labels on language changes. Direct HTTPS downloads now connect to checked IP addresses on every redirect and isolate cookies.
+
+Torrent and disk health report with available SMART data, free space, stalled transfers, missing files and optional SHA-256 duplicate checks.
+
+External downloaders for Internet Archive, PeerTube, optional user-installed yt-dlp and MrTor JSON v1 executables. Direct HTTPS file selection, traffic accounting and file checks.
+
+Expanded network diagnostics with TCP/UDP listeners, IPv4 and IPv6 incoming counts, UPnP/NAT-PMP results, WAN-based CGNAT guidance and reports without IP addresses.
+
+Manual encrypted profile sync via shared folders with portable preferences, RSS feeds and rules, torrent lists, conflict preferences and automatic local backups.
+
+Optional OpenSubtitles search for completed videos by movie hash, language priorities and automatic SRT saving after media sorting.
+
+Weekly speed and pause profiles, mobile broadband detection and optional automatic limits for foreground games and microphone activity on Windows.
+
+RSS assistant with offline natural-language rules, title previews, optional local Ollama models and a review step before saving. Search results can be ranked by seeds, quality, size and risk indicators in titles.
+
+Optional Telegram bot for private chats with approved user IDs. Add magnet links, list torrents, pause, resume, cap download and upload speeds and receive completion, error and security alerts. Windows protects the token in the profile. VPN Kill Switch disables the bot.
+
+Install WebUI as a mobile PWA. Opt in to encrypted Web Push for completed downloads, errors and security events. Choose categories per device and send a test notification. No file names or paths in notifications.
+
+Optional VPN Kill Switch for Windows. Bind BitTorrent to a selected full-tunnel IPv4 adapter. Pause on interface or route loss and restore the queue after reconnection. Remote WebUI, LAN, TV, external APIs, search, RSS, updates and IPv6 are disabled in this mode.
+
+Local checks for misleading names, disguised executables and encrypted ZIP entries. Added risk indicators, persistent reports, automatic pause for high risk, optional Microsoft Defender scans and on-demand VirusTotal SHA-256 lookup.
+
+Cast a video from Files to a DLNA renderer or Chromecast during download. Includes device discovery, pause, resume and stop. Direct playback only.
+
+Optional media sorting for movies, TV shows, subtitles and music, with a preview, one-step undo and manual TMDB title lookup.
+
+Copy selected torrents and verified pieces between PCs over an encrypted LAN connection using a single-use QR code. The receiver can resume unfinished downloads.
+
+WebUI now requires HTTPS. Added optional TOTP, expiring API tokens, sign-in throttling and a local access log. Existing HTTP bookmarks must be updated.
+
+Desktop, WebUI and the browser player now support French, Brazilian Portuguese, Polish and Italian in addition to Russian, English, German, Spanish and Turkish. Select the language under the logo. The desktop selection is saved in the profile. The browser has an independent setting.
+The portable package includes nine editions of the quick start, architecture guide and Web API reference. English files have no language suffix.
+
+MrTor v1.0.5 — Language selection
+Detect the system language on first launch and switch without restarting. Added German, Spanish and Turkish to the desktop and browser interfaces.
+
+MrTor v1.0.4 — Torrent updates and traffic controls
+Open the source page from metadata, monitor RSS entries and compare changed files before replacing a torrent. Added ETA, configurable columns, daily and monthly quotas, connection diagnostics, optional Microsoft Defender scans and clearer certificate date errors.
+
+MrTor v1.0.3 — Source changes
+An amber title flags changed paths, sizes or file lists. Compare with a local .torrent file and remember its path. Comparison alone does not modify any files.
+
+MrTor v1.0.2 — Portable update checks
+Read MrTor-update.json from GitHub release assets instead of querying the REST API. The manifest includes version, ZIP size and SHA-256.
+
+MrTor v1.0.1 — Portable update fix
+Include TLS data and check startup and TLS initialization before packaging.
+
+MrTor v1.0.0 — First stable release
+Check GitHub for stable releases, verify archive integrity, back up the profile database and restore the queue, progress, pauses and priorities after updating.
+
+MrTor v0.2 — Release history
+0.2.20 — Optional TCP-only outgoing connections with uTP disabled.
+0.2.19 — Enforce encrypted connections when required.
+0.2.18 — Improved DHT and peer discovery.
+0.2.17 — Nova search plugins, network profiles, migration from qBittorrent and Transmission, and an integrated player.
+0.2.16 — Seeding goals, torrent creation, completion templates, verified piece reuse and IP filtering.
+0.2.15 — Torznab search.
+0.2.14 — Separate actions for removing torrents, deleting files, or both.
+0.2.13 — Improved peer connection handling during verification.
+0.2.12 — Lower memory use on Windows.
+0.2.11 — Preserve file priority during and after playback.
+0.2.10 — Read verified pieces ahead in playback order.
+0.2.9 — Resume playback after extended buffering.
+0.2.8 — Release abandoned stream requests and temporary piece priorities.
+0.2.7 — Seek while buffering.
+0.2.6 — Browser player with playback controls.
+0.2.5 — Priorities, sequential downloading, streaming, WebUI, IPv6 options and statistics.
+0.2.4 — Windows magnet: and mrtor:// associations and command-line input.
+0.2.3 — Startup registration checks and window behavior.
+0.2.2 — Free space checks and optional preallocation.
+Initial 0.2 features included Windows startup, About, live language switching and import/export with saved paths. Imports pause new torrents and skip duplicates.
+
+MrTor v0.1 — Initial BitTorrent client
+Torrent and magnet input, file selection, resume data, RSS rules, watched folders, speed scheduling, path conflict checks, response size limits and duplicate detection.
+
+[RU] MrTor v2.0.0
+
+При первом запуске MrTor подбирает свободный порт TCP и UDP. После смены порта предупреждение о предыдущем порте исчезает.
+
+При обновлении сохраняется совместимый модуль WebGL. Замена скачивается только с согласия пользователя.
+
+Ежесуточная проверка версии, темы OldSchool и RetroAmp, локальные инструкции, управление плеером, снимки PNG, аудиоплейлисты и визуализация жидкости WebGL 2 в такт музыке. Qt WebEngine устанавливается отдельно по желанию. Без WebGL используется визуализация спектра.
+
+Команды и уведомления Telegram доступны разрешённым ID. Подписка на @MrTor_channel добровольная.
+
+При создании пароля WebUI и синхронизации профиля добавлена ссылка на генератор Paswo для 12 символов.
+
+Исправлены выбор языка до запуска Qt и обновление подписей загрузчика. При каждом перенаправлении прямые HTTPS-загрузки подключаются к проверенному IP-адресу без переноса cookies.
+
+Отчёт о здоровье раздач и дисков с доступными показателями SMART, свободным местом, поиском зависших загрузок, отсутствующих файлов и проверкой дубликатов по SHA-256.
+
+Внешние загрузчики для Internet Archive, PeerTube, отдельно установленного yt-dlp и программ MrTor JSON v1. Выбор прямых HTTPS-файлов, учёт трафика и проверка содержимого.
+
+Расширена диагностика сети. Добавлены проверка TCP/UDP, счётчики входящих по IPv4 и IPv6, результаты UPnP/NAT-PMP, оценка CGNAT по WAN-адресу и копирование отчёта без IP.
+
+Ручная зашифрованная синхронизация профиля через общую папку. Переносятся настройки, RSS-ленты и правила, список раздач. Добавлены выбор приоритета при конфликтах и локальные резервные копии.
+
+Добавлен автопоиск субтитров OpenSubtitles по хешу завершённых видео с приоритетом языков и сохранением SRT после сортировки медиатеки.
+
+Недельные профили скорости и паузы, определение мобильных сетей и автоматическое ограничение скорости при играх и использовании микрофона в Windows.
+
+Помощник RSS создаёт правила по описанию, проверяет их на примерах заголовков и заполняет редактор. Доступны встроенный разбор без сети и локальные модели Ollama. Добавлена сортировка результатов поиска по сидам, качеству, размеру и риску по названию.
+
+Telegram-бот для личных чатов с разрешёнными ID. Добавление magnet-ссылок, список торрентов, пауза, возобновление, лимиты приёма и отдачи, уведомления о завершении загрузок, ошибках и событиях безопасности. Токен защищён средствами Windows. Режим VPN Kill Switch отключает бота.
+
+Установка WebUI как мобильного PWA. Зашифрованные Web Push о завершении загрузок, ошибках и событиях безопасности. Выбор категорий на каждом устройстве и пробное уведомление. Имена файлов и пути не отправляются.
+
+VPN Kill Switch для Windows. Привязка BitTorrent к выбранному адаптеру IPv4 с полным туннелем, пауза при потере интерфейса или маршрута и восстановление очереди после подключения. В этом режиме отключены удалённый WebUI, LAN, ТВ, внешние API, поиск, RSS, обновления и IPv6.
+
+Локальная проверка подозрительных имён, замаскированных программ и зашифрованных записей ZIP. Добавлены индикаторы риска, сохранение отчётов, автоматическая пауза при высоком риске и запрос SHA-256 в VirusTotal. Расширена интеграция Microsoft Defender.
+
+Трансляция видео из вкладки «Файлы» на DLNA-приёмник или Chromecast во время загрузки. Добавлены поиск устройств, пауза, продолжение и остановка. Видео передаётся без перекодирования.
+
+Автосортировка фильмов, сериалов, субтитров и музыки. Добавлены предпросмотр, откат последней сортировки и ручной поиск названий через TMDB.
+
+Перенос выбранных раздач и проверенных частей между компьютерами по зашифрованному соединению в локальной сети. Подключение по одноразовому QR-коду. Докачку можно продолжить на втором ПК.
+
+WebUI работает по HTTPS. Добавлены одноразовые коды TOTP, временные токены API, ограничение попыток входа и локальный журнал. Замените http:// на https:// в закладках.
+
+К русскому, английскому, немецкому, испанскому и турецкому добавлены французский, бразильский португальский, польский и итальянский. Выберите язык под логотипом. Приложение хранит выбор в профиле. У WebUI и браузерного плеера отдельная настройка.
+В portable включены краткое руководство, описание архитектуры и справочник Web API на девяти языках. Английские файлы идут без языкового суффикса.
+
+MrTor v1.0.5 — выбор языка
+
+ 1. При первом запуске MrTor выбирает поддерживаемый язык системы и сохраняет его в профиле.
+ 2. Список под логотипом позволяет переключить язык без перезапуска. Выбор доступен и в общих настройках.
+ 3. Добавлены немецкий, испанский и турецкий языки для приложения, WebUI и страницы плеера. Открытые страницы нужно обновить.
+
+MrTor v1.0.4 — обновление раздач и управление трафиком
+
+ 1. В меню раздачи можно открыть страницу из метаданных после проверки адреса.
+ 2. Для новых задач из RSS с .torrent клиент проверяет изменения записи при опросе ленты.
+ 3. «Изменения раздачи» показывает различия и позволяет заменить задачу с перепроверкой данных на диске.
+ 4. В таблице появилось оставшееся время. Правой кнопкой по заголовку можно скрыть столбцы, перетаскиванием изменить порядок.
+ 5. Добавлены лимиты суточного и месячного трафика и диагностика подключения в меню скорости.
+ 6. В общих настройках можно включить проверку завершённых загрузок Microsoft Defender.
+ 7. Уточнено сообщение о сертификате, срок действия которого ещё не начался.
+
+MrTor v1.0.3 — актуальность раздач
+
+ 1. При изменении списка, путей или размеров файлов в исходном .torrent название выделяется янтарным цветом. Наведите мышь для сравнения.
+ 2. Чтобы выбрать источник для старой задачи или magnet после получения метаданных, нажмите правой кнопкой на строку и выберите «Сравнить с .torrent…». MrTor запомнит выбранный путь.
+ 3. Сравнение не заменяет раздачу и не изменяет файлы на диске. Проверяются только доступные локальные .torrent, без опроса сайтов.
+
+MrTor v1.0.2 — проверка обновлений Windows portable
+
+ 1. Сведения о текущей версии загружаются напрямую из файлов релиза GitHub без запросов к REST API.
+ 2. Сборка формирует MrTor-update.json с версией, размером и SHA-256 portable-архива.
+
+MrTor v1.0.1 — исправление обновлений Windows portable
+
+ 1. В portable-архив включены данные TLS, необходимые для соединения с GitHub.
+ 2. Сборка проверяет запуск и создание TLS-контекста из упакованного MrTor.exe перед выпуском ZIP.
+
+MrTor v1.0.0 — первый полный релиз
+
+ 1. Windows portable проверяет стабильные релизы de100x/MrTor на GitHub и показывает кнопку обновления.
+ 2. Обновление проверяет SHA-256 архива, сохраняет профиль и резервную копию базы, затем заменяет файлы программы и запускает новую версию.
+ 3. Список раздач, прогресс, очередь, ручные паузы и приоритеты восстанавливаются из прежнего профиля.
+
+MrTor v0.2 исправления и новая функция:
+
+ Обновление 0.2.20 — в настройках соединения можно отключить исходящий uTP и использовать TCP для новых исходящих подключений. Это позволяет подключаться к IPv6-пирам по TCP при выключенном IPv6-прослушивании. Исходящий uTP по умолчанию включён.
+
+ Обновление 0.2.19 — режим «Только зашифрованные соединения» требует MSE/PE с RC4 для всего потока BitTorrent. При смене режима раздачи с несовместимыми соединениями возвращаются в очередь без потери прогресса и сохранённой ручной паузы.
+
+ Обновление 0.2.18 — после включения DHT и инициализации таблицы узлов MrTor повторяет поиск пиров для активных раздач без подключений. Это сокращает ожидание метаданных у magnet-ссылок без трекера после включения DHT или запуска клиента.
+
+ Обновление 0.2.17 — поиск с Python-плагинами qBittorrent Nova и категориями, автоматические сетевые профили, импорт контрольных данных qBittorrent и Transmission и встроенный видеоплеер во вкладке «Файлы».
+
+ Обновление 0.2.16 — цели раздачи по ратио и времени с паузой или суперсидированием, мастер создания .torrent, подпапки и имена завершённых файлов по шаблонам, докачка проверенных частей из других раздач и IP-фильтр с ручным баном.
+
+ Обновление 0.2.15 — встроенный поиск торрентов по подключённым источникам Torznab. Результаты показывают индексатор, размер и число сидов, если эти данные доступны. Выбранная раздача открывается в обычном диалоге добавления.
+
+ Обновление 0.2.14 — в меню строки торрента можно удалить запись, удалить только файлы или удалить запись вместе с файлами. После удаления только файлов раздача остаётся на паузе.
+
+ Обновление 0.2.13 — MrTor сохраняет соединение с пиром, пока проверяет свободное место и применяет приоритеты после получения метаданных magnet. Раздача переходит к скачиванию без задержки на повторное подключение в проверенном сценарии с BiglyBT.
+
+ Обновление 0.2.12 — снижено потребление памяти при одновременных загрузках на Windows. Для файлов раздач размером до 32 ТиБ используются обычные файловые операции.
+
+ Обновление 0.2.11 — просмотр сохраняет выбранный приоритет файла. Приоритет кусков повышается на время воспроизведения и корректно восстанавливается после перемотки, остановки и перезапуска. Для пропущенного файла доступна отдельная команда включения загрузки и просмотра.
+
+ Обновление 0.2.10 — плеер читает проверенные куски наперёд и выдаёт их по порядку. Это ускоряет воспроизведение уже загруженных участков.
+
+ Обновление 0.2.9 — браузерный плеер продолжает ждать нужные куски при длительной буферизации. Когда они получены, воспроизведение возобновляется с текущей позиции.
+
+ Обновление 0.2.8 — после отмены запроса браузером MrTor освобождает соединение и снимает приоритет с кусков, которые больше не нужны плееру. Это помогает при нескольких перемотках подряд.
+
+ Обновление 0.2.7 — на странице плеера при буферизации доступна отдельная шкала перемотки.
+
+ Обновление 0.2.6 — отдельная страница воспроизведения в браузере с элементами управления, состоянием буферизации и прямым адресом для внешнего плеера.
+
+ Обновление 0.2.5 — приоритет раздач и файлов, последовательное скачивание и воспроизведение через HTTP Range. Локальный WebUI и JSON API с Basic Auth и списком разрешённых IP. Отдельные настройки прослушивания IPv6 и IPv6-пиров. Статистика трафика за сессию и за всё время, график за 30 дней.
+
+ Обновление 0.2.4 — регистрация обработчиков magnet: и mrtor:// в Windows. Команда --add открывает файлы и ссылки, в том числе в уже запущенном клиенте.
+
+ Обновление 0.2.3 — при входе в Windows MrTor открывает окно. Настройки показывают, если Windows отключила запись автозапуска или она отсутствует для текущего пути. Сохранение настроек обновляет команду прежней версии для текущего пути.
+
+ Обновление 0.2.2 — проверка свободного места перед добавлением и запуском раздач. Для magnet проверка проходит после получения метаданных. В диалоге добавления и общих настройках можно включить предварительное выделение места.
+
+ 1. Автозапуск при входе в Windows. Переносимая версия проверяет регистрацию для текущего пути к MrTor.exe.
+ 2. Экран «О проекте» с номером версии, условиями распространения по MIT, указанием лицензий компонентов и контактом https://t.me/MrTor_channel.
+ 3. Русский и английский интерфейс. Настройки, списки, меню и диалоги переключаются без перезапуска.
+ 4. Импорт и экспорт всего списка раздач. Сохраняются пути, источники, категории, теги, порядок и данные восстановления. Импорт добавляет новые раздачи на паузе и пропускает дубликаты.
+
+ Анализ перепроверки файлов находится в docs/architecture.md.
+
+MrTor v0.1 исправления уязвимостей, новые функции и исправления ошибок:
+
+ 1. Первая версия BitTorrent-клиента с поддержкой .torrent и magnet, выбором файлов и восстановлением раздач.
+ 2. Автоматизация загрузок через RSS, папки наблюдения и расписание скорости.
+ 3. Проверка конфликтов путей, ограничение размера входных сетевых ответов и дедупликация раздач.
+

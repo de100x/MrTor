@@ -45,6 +45,35 @@ def wait_until(action, timeout=12):
     raise AssertionError("Timed out")
 
 
+def connect_local(sender, receiver, key, *, timeout=12):
+    """Pump both engines until their asynchronous resume and listener setup finish."""
+    deadline = time.monotonic() + timeout
+    retry = 0
+    endpoint = None
+    while time.monotonic() < deadline:
+        for engine in (sender, receiver):
+            engine.update()
+        handles = (sender.handles[key], receiver.handles[key])
+        states = [h.status() for h in handles]
+        if any(s.errc.value() for s in states):
+            raise AssertionError([s.errc.message() for s in states])
+        if all(s.num_peers for s in states) or all(s.is_finished for s in states):
+            return
+        ready = all(key in engine.active and not s.paused and s.has_metadata
+                    and s.state in (lt.torrent_status.downloading, lt.torrent_status.seeding)
+                    for engine, s in zip((sender, receiver), states))
+        port = receiver.session.listen_port()
+        if (ready and port and receiver.session.is_listening() and time.monotonic() >= retry
+                and not any(s.num_peers for s in states)):
+            endpoint = ("127.0.0.1", port)
+            handles[0].connect_peer(endpoint)
+            retry = time.monotonic() + 1
+        time.sleep(0.05)
+    raise AssertionError(f"Local connection {endpoint} failed: " + repr([
+        (str(s.state), s.paused, s.num_peers, s.num_pieces, engine.listen_error)
+        for engine, s in zip((sender, receiver), states)]))
+
+
 class ClientTest(unittest.TestCase):
     def setUp(self):
         workspace = Path(".runtime")
@@ -107,6 +136,111 @@ class ClientTest(unittest.TestCase):
         restored = self.open_engine("rss-revision")
         self.assertEqual(set(restored.records), {new})
         self.assertEqual(restored.feed_key(feed, hit.identifier), new)
+
+    def test_media_bundle(self):
+        engine = self.open_engine("bundle")
+        engine.apply(replace(engine.settings, media_sort=True, language="en"))
+        files = lt.file_storage()
+        names = {"Film.2021.mkv": "Movies/Film (2021)/Film (2021).mkv",
+                 "Film.2021.en.srt": "Movies/Film (2021)/Film (2021).en.srt",
+                 "Song.flac": "Music/Pack/Song.flac", "readme.txt": "Pack/readme.txt"}
+        (self.seed_path / "Pack").mkdir()
+        for name in names:
+            path = "Pack/" + name
+            data = name.encode() * 2000
+            (self.seed_path / path).write_bytes(data)
+            files.add_file(path, len(data))
+        creator = lt.create_torrent(files, 16384, lt.create_torrent.v1_only)
+        lt.set_piece_hashes(creator, str(self.seed_path))
+        key, _ = engine.add(bytes(lt.bencode(creator.generate())), path=str(self.seed_path))
+        def settled():
+            engine.update()
+            return len(engine.records[key].completion.renamed) == 3 and not engine.records[key].completion.pending
+        wait_until(settled)
+        for name, result in names.items():
+            self.assertEqual((self.seed_path / result).read_bytes(), name.encode() * 2000)
+        self.assertTrue(engine.handles[key].status().is_seeding)
+
+    def test_subtitles_after_media_sort(self):
+        engine = self.open_engine("subs")
+        engine.apply(replace(engine.settings, language="en", media_sort=True, completed_path=str(self.download),
+                             subtitle_enabled=True, subtitle_languages="ru,en", subtitle_secret="test"))
+        data, _ = torrent(self.seed_path, "Test.Show.S02E03.1080p.mkv")
+        target = self.download / "TV Shows/Test Show/Season 02/Test Show S02E03.ru.srt"
+        with patch("mrtor.subtitles.fetch", return_value=("ru", b"test")) as fetch:
+            engine.add(data, path=str(self.seed_path))
+            wait_until(lambda: (engine.update(), target.is_file())[1])
+            self.assertEqual(target.read_bytes(), b"test")
+            self.assertEqual(fetch.call_args.args[0], target.with_suffix("").with_suffix(".mkv"))
+            engine.subtitles.seen.clear()
+            engine.subtitles.due = 0
+            engine.update()
+            fetch.assert_called_once()
+
+    def test_media_sort_and_undo(self):
+        engine = self.open_engine("media")
+        engine.apply(replace(engine.settings, language="en", media_sort=True, completed_path=str(self.download)))
+        name = "Test.Show.S02E03.1080p.mkv"
+        torrent_data, data = torrent(self.seed_path, name)
+        key, _ = engine.add(torrent_data, path=str(self.seed_path))
+        target = self.download / "TV Shows/Test Show/Season 02/Test Show S02E03.mkv"
+        def settled(path):
+            engine.update()
+            return path.is_file() and not engine.records[key].completion.pending
+        wait_until(lambda: settled(target))
+        self.assertEqual(target.read_bytes(), data)
+        self.close_engines()
+        engine = self.open_engine("media")
+        wait_until(lambda: (engine.update(), key in engine.complete)[1])
+        preview = engine.media_plan(key, "", True)
+        self.assertTrue(target.exists())
+        original = self.download / name
+        original.write_bytes(b"occupied")
+        with self.assertRaises(ValueError):
+            engine.media_plan(key, "", True, preview)
+        self.assertEqual(original.read_bytes(), b"occupied")
+        original.unlink()
+        engine.media_plan(key, "", True, preview)
+        wait_until(lambda: settled(original))
+        self.assertEqual(original.read_bytes(), data)
+        self.assertTrue(engine.handles[key].status().is_seeding)
+        self.assertFalse(target.exists())
+
+    def test_risk_pauses_and_survives_restart(self):
+        engine = self.open_engine("risk")
+        engine.apply(replace(engine.settings, media_sort=True, completed_path=str(self.download)))
+        data, content = torrent(self.seed_path, "movie.mp4.scr")
+        key, _ = engine.add(data, path=str(self.seed_path))
+        wait_until(lambda: (engine.update(), key in engine.scanned)[1])
+        self.assertTrue(engine.records[key].stopped)
+        self.assertEqual(engine.risk(key), 3)
+        self.assertEqual((self.seed_path / "movie.mp4.scr").read_bytes(), content)
+        self.close_engines()
+        engine = self.open_engine("risk")
+        self.assertEqual(engine.risk(key), 3)
+        self.assertTrue(engine.update()[0].findings)
+        with self.assertRaises(ValueError):
+            engine.prepare_playback(key, 0)
+        engine.change(key, "remove")
+        self.assertFalse(engine.findings(key))
+
+    def test_failed_defender_blocks_sorting_and_allows_retry(self):
+        engine = self.open_engine("retry")
+        engine.apply(replace(engine.settings, scan_completed=True, media_sort=True, completed_path=str(self.download)))
+        data, _ = torrent(self.seed_path, "Film.2020.mp4")
+        with patch("mrtor.engine.scan_files", side_effect=OSError):
+            key, _ = engine.add(data, path=str(self.seed_path))
+            wait_until(lambda: (engine.update(), key in engine.scanned)[1])
+        self.assertEqual(engine.risk(key), 2)
+        self.assertNotIn(key, engine.active)
+        with self.assertRaises(ValueError):
+            engine.prepare_playback(key, 0)
+        self.assertFalse(engine.records[key].move_target)
+        with patch("mrtor.engine.scan_files", return_value="Проверка Defender завершена без ошибок"):
+            engine.change(key, "scan")
+            wait_until(lambda: (engine.update(), key not in engine.scans and engine.records[key].moved
+                                and not engine.records[key].completion.pending)[1])
+        self.assertEqual(engine.risk(key), 0)
 
     def test_completion_scan_and_eta(self):
         engine = self.open_engine("scan")
@@ -273,12 +407,11 @@ class ClientTest(unittest.TestCase):
             engine.apply(Settings(download_path=str(self.seed_path), encryption=int(lt.enc_policy.forced), up=limit))
             source, _ = engine.add(payload)
             wait_until(lambda: engine.update()[0].state == "seeding")
-            return engine.handles[source]
+            self.assertEqual(source, key)
+            return engine
 
         handshake_peer = seeder("handshake-peer", "127.0.0.1", lt.enc_level.plaintext, 32)
-        client.update()
-        endpoint = "127.0.0.1", client.session.listen_port()
-        handshake_peer.connect_peer(endpoint)
+        connect_local(handshake_peer, client, key)
         # A disconnected peer may leave an incomplete block. Only verified
         # pieces must survive the switch to an encrypted connection.
         def verified_pieces():
@@ -294,8 +427,7 @@ class ClientTest(unittest.TestCase):
         self.assertTrue(client.records[paused].stopped)
 
         rc4_peer = seeder("rc4-peer", "127.0.0.2", lt.enc_level.rc4, 192)
-        client.update()
-        rc4_peer.connect_peer(endpoint)
+        connect_local(rc4_peer, client, key)
         wait_until(lambda: any(peer.flags & lt.peer_info.rc4_encrypted for peer in handle.get_peer_info()))
         wait_until(lambda: client.update()[0].state == "seeding")
         self.assertEqual((self.download / "encrypted.bin").read_bytes(), original)
@@ -373,6 +505,59 @@ class ClientTest(unittest.TestCase):
                 return False
 
         wait_until(accepting_ipv6, 4)
+
+    def test_tv_waits_for_verified_piece_then_revokes_url(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from http.client import HTTPConnection
+        from PySide6.QtWidgets import QApplication
+        from mrtor.worker import Worker
+
+        app = QApplication.instance() or QApplication([])
+        worker = Worker(self.root / "tv")
+        worker.engine = engine = self.open_engine("tv")
+        payload, data = torrent(self.seed_path, "preview.mp4")
+        key, _ = engine.add(payload, path=str(self.download), stopped=True)
+        handle = engine.handles[key]
+        start = Future()
+        with patch("mrtor.tv.source_ip", return_value="127.0.0.1"):
+            worker.service_request("tv_start", (key, 0, "127.0.0.1"), start)
+        media, url = start.result(1)
+        address = worker.tv.server_address
+        path = worker.tv.path
+        self.assertTrue(url.endswith(path))
+
+        def fetch():
+            conn = HTTPConnection(*address, timeout=6)
+            try:
+                conn.request("GET", path, headers={"Range": "bytes=10-99"})
+                return conn.getresponse().read()
+            finally:
+                conn.close()
+
+        def pump():
+            app.processEvents()
+            engine.update()
+
+        try:
+            with ThreadPoolExecutor(1) as pool:
+                read = pool.submit(fetch)
+                wait_until(lambda: (pump(), 0 in engine.playback.waiting and
+                                     handle.status().state == lt.torrent_status.downloading)[1])
+                self.assertFalse(read.done())
+                handle.add_piece(0, data[:media.piece_size], 0)
+                wait_until(lambda: (pump(), read.done())[1])
+                self.assertEqual(read.result(), data[10:100])
+                self.assertFalse(handle.status().is_finished)
+        finally:
+            stop = Future()
+            worker.service_request("tv_stop", None, stop)
+            stop.result(1)
+            worker.stream_timer.stop()
+        self.assertIsNone(worker.tv)
+        self.assertIsNone(engine.playback)
+        self.assertFalse(handle.flags() & lt.torrent_flags.sequential_download)
+        with self.assertRaises(OSError):
+            fetch()
 
     def test_preview_reads_verified_piece_before_torrent_is_complete(self):
         payload, expected = torrent(self.seed_path, "preview.mp4")
@@ -503,8 +688,7 @@ class ClientTest(unittest.TestCase):
         wait_until(lambda: seed.update()[0].state == "seeding")
         dest = self.open_engine("stats-dest")
         key, _ = dest.add(data, path=str(self.download))
-        dest.update()
-        dest.handles[key].connect_peer(("127.0.0.1", seed.session.listen_port()))
+        connect_local(dest, seed, key)
         wait_until(lambda: dest.update()[0].state == "seeding")
         dest.change(key, "remove")
         dest.session.post_session_stats()
@@ -564,11 +748,20 @@ class ClientTest(unittest.TestCase):
         key, _ = engine.add(seed.magnet(seed_key), path=str(self.download), preallocate=True)
         engine.update()
         self.assertFalse(engine.session.get_settings()["close_redundant_connections"])
-        engine.handles[key].connect_peer(("127.0.0.1", seed.session.listen_port()))
+        # Unlike connect_local, the magnet side must connect before it has metadata.
+        retry_at = 0
 
         def on_hold():
+            nonlocal retry_at
             seed.update()
             engine.update()
+            handle = engine.handles[key]
+            status = handle.status()
+            port = seed.session.listen_port()
+            if (not status.has_metadata and not status.paused and not status.num_peers
+                    and port and seed.session.is_listening() and time.monotonic() >= retry_at):
+                handle.connect_peer(("127.0.0.1", port))
+                retry_at = time.monotonic() + 1
             return engine.records[key].stopped
 
         with patch("mrtor.disk_space.disk_usage", return_value=SimpleNamespace(free=0)):
@@ -605,8 +798,7 @@ class ClientTest(unittest.TestCase):
         wait_until(lambda: seed.update()[0].state == "seeding")
         dest.apply(Settings(download_path=str(self.download), down=192))
         key, _ = dest.add(data)
-        dest.update()
-        dest.handles[key].connect_peer(("127.0.0.1", seed.session.listen_port()))
+        connect_local(dest, seed, key)
 
         def partial():
             seed.update()
@@ -643,7 +835,7 @@ class ClientTest(unittest.TestCase):
         seed = self.open_engine("seed-profile")
         wait_until(lambda: seed.update()[0].state == "seeding")
         restored.apply(Settings(download_path=str(self.download)))
-        restored.handles[key].connect_peer(("127.0.0.1", seed.session.listen_port()))
+        connect_local(restored, seed, key)
 
         def completed():
             seed.update()
@@ -742,6 +934,65 @@ class ClientTest(unittest.TestCase):
                                             "fingerprint"))
         wait_until(lambda: restored.update()[0].state == "seeding")
         self.assertEqual((moved / "Downloads" / "portable.bin").read_bytes(), expected)
+
+    def test_diagnostics_loopback(self):
+        engine = self.open_engine("diagnostics")
+        engine.add("magnet:?xt=urn:btih:" + "78"*20 + "&dn=demo", path=str(self.download))
+        wait_until(lambda: (engine.update(), engine.session.is_listening())[1])
+        port = engine.session.listen_port()
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as client:
+            client.sendall(b"\x13BitTorrent protocol" + bytes(8) + b"x"*20 + b"y"*20)
+            wait_until(lambda: (engine.read_alerts(), engine.diagnostics.incoming)[1])
+        data = engine.diagnostics.report(engine)
+        self.assertIn((4, "TCP"), data["sockets"])
+        self.assertIn((4, False, "TCP"), data["incoming"])
+        self.assertFalse(any(data["enabled"].values()))
+        self.assertFalse(engine.diagnostics.report(engine, reset=True)["incoming"])
+
+    def test_profile_sync_two_clients(self):
+        from mrtor import profile_sync as sync
+        from cryptography.exceptions import InvalidTag
+        password = "test-passphrase-42"
+        source = self.open_engine("source-sync")
+        target = self.open_engine("target-sync")
+        data, _ = torrent(self.seed_path, "profile-private.bin")
+        key, _ = source.add(data, path=str(self.seed_path), category="demo", tags=("tag",))
+        source.apply(replace(source.settings, down=733, bot_secret="private",
+                             categories=[Category("demo", str(self.seed_path))],
+                             feeds=[Feed("https://example.org/private-feed")],
+                             rules=[Rule("series", category="demo", path=str(self.seed_path))]))
+        target.apply(replace(target.settings, download_path=str(self.download), bot_secret="local",
+                             rules=[Rule("local-only")]))
+        folder = self.root / "shared"
+        snap = sync.capture(source)
+        self.assertNotIn("bot_secret", snap.preferences)
+        archive = sync.write(folder, password, snap)
+        raw = archive.read_bytes()
+        for value in (b"private-feed", b"profile-private.bin", password.encode()):
+            self.assertNotIn(value, raw)
+        with self.assertRaises(InvalidTag):
+            sync.read(archive, password + "x")
+        incoming = sync.read(archive, password)
+        baseline = sync.capture(target)
+        self.assertEqual(sync.apply(target, baseline, incoming, True, False), (1, 0, []))
+        self.assertEqual(target.settings.down, 733)
+        self.assertEqual(target.settings.bot_secret, "local")
+        self.assertEqual(target.settings.rules, [Rule("local-only"), Rule("series", category="demo")])
+        self.assertEqual(target.settings.feeds, source.settings.feeds)
+        self.assertEqual(target.records[key].path, str(self.download))
+        self.assertTrue(target.records[key].stopped)
+        self.assertEqual(target.records[key].tags, ["tag"])
+        with self.assertRaises(RuntimeError):
+            sync.apply(target, baseline, incoming, True, False)
+        merged = sync.write(folder, password, sync.capture(target))
+        self.assertNotEqual(archive, merged)
+        self.assertEqual(sync.apply(source, sync.capture(source), sync.read(merged, password), False, False),
+                         (0, 1, []))
+        self.assertFalse(source.records[key].stopped)
+        self.assertEqual(len(source.settings.rules), 2)
+        archive.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+        with self.assertRaises(InvalidTag):
+            sync.read(archive, password)
 
     def test_transfer_list_round_trip(self):
         payload, data = torrent(self.seed_path, "exported.bin")

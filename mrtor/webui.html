@@ -1,6 +1,11 @@
 <!doctype html>
 <html lang="ru">
 <meta charset="utf-8">
+<meta name="theme-color" content="#10141d">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<script defer src="/pwa.js"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MrTor</title>
 <style>
@@ -27,9 +32,29 @@
   .name { margin: 0 0 7px; overflow-wrap: anywhere; }
   .detail { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: .9rem; }
   progress { display: block; width: 100%; height: 8px; margin: 12px 0; accent-color: #6ef2cd; }
-  @media (max-width: 500px) { .controls > * { flex: 1 1 auto; } }
+  #push summary { cursor:pointer; font-weight:600; padding:4px 0; }
+  #push label { display:flex; gap:10px; align-items:center; min-height:44px; }
+  #push input { width:20px; min-height:20px; accent-color:#6ef2cd; }
+  #push p { line-height:1.45; margin:.6em 0; }
+  #push-status { color:#6ef2cd; }
+  @media (max-width: 540px) {
+    body { padding:16px 12px max(16px,env(safe-area-inset-bottom)); }
+    .controls > *, form > * { flex:1 1 auto; }
+    #magnet { flex-basis:100%; width:100%; }
+    .controls,form { min-width:0; }
+    .panel,.transfer { padding:13px; min-width:0; }
+    button,input,select { min-height:46px; max-width:100%; }
+    #rates { order:3; width:100%; }
+  }
 </style>
-<header><h1>MrTor</h1><span id="rates" class="muted"></span></header>
+<header><div><h1>MrTor</h1>{{language_picker}}</div><span id="rates" class="muted"></span><button id="logout"></button></header>
+<details class="panel" id="push">
+  <summary id="push-title">MrTor · Web Push</summary>
+  <p id="install-guide" class="muted"></p><button hidden id="install"></button>
+  <div id="push-options" hidden></div>
+  <div class="controls"><button id="subscribe" class="primary" hidden></button><button id="test-push" hidden></button><button id="unsubscribe" hidden></button></div>
+  <p id="push-status" role="status"></p>
+</details>
 <section class="panel" aria-labelledby="add-title">
   <h2 id="add-title"></h2>
   <form id="sources">
@@ -42,22 +67,77 @@
 <div id="notice" role="status"></div>
 <section aria-labelledby="list-title"><h2 id="list-title"></h2><div id="list"></div></section>
 <script>
-const en = document.documentElement.lang === 'en';
-const words = en ? {
+const lang = document.documentElement.lang;
+const logout = document.getElementById('logout');
+logout.textContent={ru:'Выйти',en:'Sign out',de:'Abmelden',es:'Cerrar sesión',fr:'Déconnexion',tr:'Çıkış',pl:'Wyloguj',it:'Esci','pt-BR':'Sair'}[lang];
+logout.onclick=async()=>{
+  await window.mrtorUnsubscribe?.().catch(()=>{});
+  const result=await fetch('/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  if(result.ok)location.reload();
+  else notice('HTTP '+result.status);
+};
+const words = {
+fr: {
+  addTitle:'Ajouter un torrent', add:'Ajouter un lien magnet', upload:'Choisir un .torrent', transfers:'Transferts',
+  empty:'Aucun torrent', start:'Reprendre', pause:'Pause', verify:'Vérifier', remove:'Retirer',
+  confirm:'Retirer ce torrent de la liste ?', priority:'Priorité', levels:['Basse','Normale','Haute'],
+  sequential:'Dans l’ordre', added:'Torrent ajouté', invalid:'Entrez un lien magnet', large:'Le fichier dépasse 16 Mio',
+  states:{stopped:'En pause',downloading:'Téléchargement',metadata:'Métadonnées',queued:'En attente',checking:'Vérification',seeding:'Partage',moving:'Déplacement',error:'Erreur'}
+}, 'pt-BR': {
+  addTitle:'Adicionar torrent', add:'Adicionar link magnet', upload:'Escolher .torrent', transfers:'Transferências',
+  empty:'Nenhum torrent', start:'Retomar', pause:'Pausar', verify:'Verificar', remove:'Remover',
+  confirm:'Remover este torrent da lista?', priority:'Prioridade', levels:['Baixa','Normal','Alta'],
+  sequential:'Em sequência', added:'Torrent adicionado', invalid:'Insira um link magnet', large:'O arquivo excede 16 MiB',
+  states:{stopped:'Pausado',downloading:'Baixando',metadata:'Metadados',queued:'Na fila',checking:'Verificando',seeding:'Compartilhando',moving:'Movendo',error:'Erro'}
+}, pl: {
+  addTitle:'Dodaj torrent', add:'Dodaj link magnet', upload:'Wybierz .torrent', transfers:'Transfery',
+  empty:'Brak torrentów', start:'Wznów', pause:'Wstrzymaj', verify:'Sprawdź', remove:'Usuń',
+  confirm:'Usunąć torrent z listy?', priority:'Priorytet', levels:['Niski','Normalny','Wysoki'],
+  sequential:'Po kolei', added:'Dodano torrent', invalid:'Wpisz link magnet', large:'Plik przekracza 16 MiB',
+  states:{stopped:'Wstrzymano',downloading:'Pobieranie',metadata:'Metadane',queued:'W kolejce',checking:'Sprawdzanie',seeding:'Udostępnianie',moving:'Przenoszenie',error:'Błąd'}
+}, it: {
+  addTitle:'Aggiungi torrent', add:'Aggiungi link magnet', upload:'Scegli .torrent', transfers:'Trasferimenti',
+  empty:'Nessun torrent', start:'Riprendi', pause:'Pausa', verify:'Verifica', remove:'Rimuovi',
+  confirm:'Rimuovere il torrent dall’elenco?', priority:'Priorità', levels:['Bassa','Normale','Alta'],
+  sequential:'In sequenza', added:'Torrent aggiunto', invalid:'Inserisci un link magnet', large:'Il file supera 16 MiB',
+  states:{stopped:'In pausa',downloading:'Scaricamento',metadata:'Metadati',queued:'In coda',checking:'Verifica',seeding:'Condivisione',moving:'Spostamento',error:'Errore'}
+},
+de: {
+  addTitle:'Torrent hinzufügen', add:'Magnet hinzufügen', upload:'.torrent wählen', transfers:'Transfers',
+  empty:'Noch keine Torrents', start:'Fortsetzen', pause:'Pause', verify:'Prüfen', remove:'Entfernen',
+  confirm:'Torrent aus der Liste entfernen?', priority:'Priorität', levels:['Niedrig','Normal','Hoch'],
+  sequential:'Der Reihe nach', added:'Torrent hinzugefügt', invalid:'Magnet-Link eingeben', large:'Datei größer als 16 MiB',
+  states:{stopped:'Pausiert', downloading:'Download', metadata:'Metadaten', queued:'In Warteschlange', checking:'Prüfung',
+          seeding:'Verteilen', moving:'Verschieben', error:'Fehler'}
+}, es: {
+  addTitle:'Añadir torrent', add:'Añadir magnet', upload:'Elegir .torrent', transfers:'Transferencias',
+  empty:'Aún no hay torrents', start:'Reanudar', pause:'Pausar', verify:'Verificar', remove:'Quitar',
+  confirm:'¿Quitar este torrent de la lista?', priority:'Prioridad', levels:['Baja','Normal','Alta'],
+  sequential:'En orden', added:'Torrent añadido', invalid:'Introduce un enlace magnet', large:'El archivo supera 16 MiB',
+  states:{stopped:'En pausa', downloading:'Descargando', metadata:'Metadatos', queued:'En cola', checking:'Verificando',
+          seeding:'Compartiendo', moving:'Moviendo', error:'Error'}
+}, tr: {
+  addTitle:'Torrent ekle', add:'Magnet ekle', upload:'.torrent seç', transfers:'Aktarımlar',
+  empty:'Henüz torrent yok', start:'Sürdür', pause:'Duraklat', verify:'Doğrula', remove:'Kaldır',
+  confirm:'Torrent listeden kaldırılsın mı?', priority:'Öncelik', levels:['Düşük','Normal','Yüksek'],
+  sequential:'Sırayla', added:'Torrent eklendi', invalid:'Magnet bağlantısı girin', large:'Dosya 16 MiB sınırını aşıyor',
+  states:{stopped:'Duraklatıldı', downloading:'İndiriliyor', metadata:'Üst veriler', queued:'Kuyrukta', checking:'Doğrulanıyor',
+          seeding:'Paylaşılıyor', moving:'Taşınıyor', error:'Hata'}
+}, en: {
   addTitle: 'Add a torrent', add: 'Add magnet', upload: 'Choose .torrent', transfers: 'Transfers',
   empty: 'No torrents yet', start: 'Resume', pause: 'Pause', verify: 'Verify', remove: 'Remove',
   confirm: 'Remove this torrent from the list?', priority: 'Priority', levels: ['Low', 'Normal', 'High'],
   sequential: 'Sequential', added: 'Torrent added', invalid: 'Enter a magnet link', large: 'The file is larger than 16 MiB',
   states: {stopped:'Paused', downloading:'Downloading', metadata:'Metadata', queued:'Queued', checking:'Checking',
            seeding:'Seeding', moving:'Moving', error:'Error'}
-} : {
+}, ru: {
   addTitle: 'Добавить раздачу', add: 'Добавить magnet', upload: 'Выбрать .torrent', transfers: 'Раздачи',
   empty: 'Список раздач пуст', start: 'Возобновить', pause: 'Пауза', verify: 'Перепроверить', remove: 'Убрать',
   confirm: 'Убрать раздачу из списка?', priority: 'Приоритет', levels: ['Низкий', 'Обычный', 'Высокий'],
   sequential: 'По порядку', added: 'Раздача добавлена', invalid: 'Вставьте magnet-ссылку', large: 'Файл больше 16 МиБ',
   states: {stopped:'На паузе', downloading:'Скачивание', metadata:'Метаданные', queued:'В очереди', checking:'Проверка',
            seeding:'Раздача', moving:'Перенос', error:'Ошибка'}
-};
+}}[lang];
 const $ = id => document.getElementById(id);
 for (const [id, label] of [['add-title', words.addTitle], ['add', words.add], ['upload', words.upload], ['list-title', words.transfers]]) {
   $(id).textContent = label;
@@ -72,6 +152,7 @@ async function rpc(method, args = {}) {
     headers['X-Transmission-Session-Id'] = session;
     response = await fetch('/transmission/rpc', options);
   }
+  if (response.status === 401) location.reload();
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const result = await response.json();
   if (result.result !== 'success') throw new Error(result.result);
@@ -84,10 +165,10 @@ function element(tag, value) {
   return node;
 }
 function rate(bytes) {
-  const units = en ? ['B/s', 'KiB/s', 'MiB/s', 'GiB/s'] : ['Б/с', 'КиБ/с', 'МиБ/с', 'ГиБ/с'];
+  const units = lang === 'ru' ? ['Б/с', 'КиБ/с', 'МиБ/с', 'ГиБ/с'] : ['B/s', 'KiB/s', 'MiB/s', 'GiB/s'];
   let unit = 0;
   while (bytes >= 1024 && unit < units.length - 1) { bytes /= 1024; unit++; }
-  return `${bytes.toLocaleString(en ? 'en' : 'ru', {maximumFractionDigits:1})} ${units[unit]}`;
+  return `${bytes.toLocaleString(lang, {maximumFractionDigits:1})} ${units[unit]}`;
 }
 let updating = false;
 let rendered = '';

@@ -1,0 +1,3 @@
+# Profile sync · Argon2id / AES-256-GCM
+
+From the torrent list menu create a snapshot in OneDrive or Syncthing. Use at least 12 characters. The password is not stored. On the second PC merge the .mrtorprofile with the same password. Merge the new version on the first PC to bring changes back. Manual sync covers appearance, limits, schedules, categories, tags, RSS and torrents. Local paths are preferred by default. Service credentials, VPN, WebUI and downloaded files stay local. Only use trusted copies. Snapshots contain feed and tracker URLs. Backups in profile-backups use the same password. A local backup is saved before merging. New torrents are paused. Active RSS rules may start downloads. Deletions do not sync.

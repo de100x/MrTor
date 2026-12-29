@@ -1,8 +1,10 @@
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
-from .i18n import tr, translate_message
+from .i18n import tr, translate_message, language
+from .rss_assistant import rank
+from .rss_dialog import WORDS
 from .search import CATEGORIES
 from .transfer_view import size_text
 
@@ -49,6 +51,9 @@ class SearchDialog(QDialog):
         self.search_button.clicked.connect(self.search)
         bar.addWidget(self.search_button)
         layout.addLayout(bar)
+        self.ranked = QCheckBox(WORDS[language()][10] + " · " + WORDS[language()][11])
+        self.ranked.toggled.connect(self.render_results)
+        layout.addWidget(self.ranked)
 
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels([tr(label) for label in ("Название", "Источник", "Размер", "Сиды")])
@@ -128,16 +133,29 @@ class SearchDialog(QDialog):
         if error:
             self.errors.append(f"{provider} — {translate_message(error)}")
         else:
-            for hit in sorted(result, key=lambda row: row.seeds if row.seeds is not None else -1, reverse=True):
-                row = len(self.results)
-                self.results.append(hit)
-                self.table.insertRow(row)
-                for col, value in enumerate((hit.title, hit.provider, size_text(hit.size) if hit.size is not None else "—",
-                                             str(hit.seeds) if hit.seeds is not None else "—")):
-                    self.table.setItem(row, col, QTableWidgetItem(value))
+            self.results.extend(result)
+            self.render_results()
         message = tr("Найдено раздач: {0}", len(self.results))
         if self.pending:
             message += " · " + tr("Ожидаем источники: {0}", self.pending)
         if self.errors:
             message += "\n" + "\n".join(self.errors[:3])
         self.status.setText(message)
+
+    def render_results(self):
+        row = self.table.currentRow()
+        selected = self.results[row] if 0 <= row < len(self.results) else None
+        scoring = self.ranked.isChecked()
+        self.results.sort(key=rank if scoring else lambda hit: hit.seeds if hit.seeds is not None else -1,
+                          reverse=True)
+        self.table.setRowCount(0)
+        self.table.setRowCount(len(self.results))
+        for row, hit in enumerate(self.results):
+            for col, value in enumerate((hit.title, hit.provider, size_text(hit.size) if hit.size is not None else "—",
+                                         str(hit.seeds) if hit.seeds is not None else "—")):
+                item = QTableWidgetItem(value)
+                if scoring and col == 0:
+                    item.setToolTip(WORDS[language()][10] + f" · {rank(hit)}")
+                self.table.setItem(row, col, item)
+            if hit is selected:
+                self.table.selectRow(row)
