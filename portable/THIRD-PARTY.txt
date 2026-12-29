@@ -31,3 +31,22 @@ PyInstaller 6.22.3
 
 Microsoft Visual C++ Runtime
   Распространяемые библиотеки Microsoft, поставляемые с CPython и Qt for Python.
+
+TV playback / Трансляция на ТВ
+  PyChromecast 14.1.1, zeroconf 0.154.1, async-upnp-client 0.49.2, aiohttp 3.14.5
+  See Licenses for upstream license texts. / Тексты лицензий поставляются в папке Licenses.
+
+Web Push
+  pywebpush 2.5.0, py-vapid 1.9.6, http-ece 1.2.3
+  See Licenses for upstream license texts. / Тексты лицензий поставляются в папке Licenses.
+
+Telegram
+  python-telegram-bot 22.8, httpx 0.28.1, httpcore, anyio, h11
+  See Licenses for upstream license texts. / Тексты лицензий поставляются в папке Licenses.
+
+Windows activity detection / Определение активности Windows
+  psutil 7.2.2, pycaw 20260927, comtypes 1.5.1
+
+Optional add-on / Дополнительный модуль — Qt WebEngine 6.8.3 / Chromium · WebGL 2
+  https://doc.qt.io/qt-6.8/qtwebengine-licensing.html
+  https://download.qt.io/official_releases/qt/6.8/6.8.3/submodules/

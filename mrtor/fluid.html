@@ -1,0 +1,129 @@
+<!doctype html><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>body{margin:0;background:#040916;overflow:hidden}canvas{width:100vw;height:100vh;display:block}</style>
+<canvas></canvas><script>
+"use strict";
+window.fluidReady=false;
+const canvas=document.querySelector("canvas");
+canvas.addEventListener("webglcontextlost",()=>window.fluidReady=false);
+const gl=canvas.getContext("webgl2",{alpha:false,antialias:false,depth:false,stencil:false});
+if(!gl) throw Error("WebGL2 unavailable");
+const W=288,H=160;
+function shader(type,source){
+  const s=gl.createShader(type);
+  gl.shaderSource(s,"#version 300 es\n"+source);
+  gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const vertex=shader(gl.VERTEX_SHADER,`
+out vec2 uv;
+void main(){
+  uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+  gl_Position=vec4(uv*2.-1.,0.,1.);
+}`);
+function program(code){
+  const p=gl.createProgram();
+  gl.attachShader(p,vertex);
+  gl.attachShader(p,shader(gl.FRAGMENT_SHADER,`
+    precision highp float;
+    in vec2 uv;
+    out vec4 pixel;
+    uniform sampler2D field, extra;
+    uniform vec3 energy, hit;
+    uniform float t;
+    const vec2 dx=vec2(1./288.,0.),dy=vec2(0.,1./160.);
+    const vec2 cell=dx+dy;
+    const float mid=128./255.;
+    vec2 vel(vec2 q){return (texture(field,q).xy-mid)*16.;}
+    float pressure(vec2 q){return texture(extra,q).x-mid;}
+    vec2 jet(int i){
+      float a=float(i)*2.0944+t*(.37+.09*float(i));
+      return vec2(.5)+vec2(.24,.26)*vec2(cos(a+.47*sin(t)),sin(a*1.52));
+    }
+    void main(){${code}}
+  `));
+  gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+  const loc=n=>gl.getUniformLocation(p,n);
+  gl.useProgram(p);
+  gl.uniform1i(loc("extra"),1);
+  return {p,t:loc("t"),energy:loc("energy"),hit:loc("hit")};
+}
+// Semi-Lagrangian advection, projection and dye transport in grid units.
+// Signed fields are biased into RGBA8 so no floating-point extensions are required.
+const advect=program(`
+  vec2 v=vel(uv-cell*vel(uv))*.976;
+  for(int i=0;i<3;i++){
+    vec2 r=(uv-jet(i))*vec2(1.8,1.);
+    float a=3.*t+float(i)*2.094;
+    vec2 spin=vec2(-r.y,r.x)*(i==1?-17.:17.);
+    v+=exp(-dot(r,r)*75.)*(spin+vec2(cos(a),sin(a))*.63)*(energy[i]+hit[i]*2.);
+  }
+  pixel=vec4(mid+v/16.,0.,1.);`);
+const divergence=program(`
+  float d=vel(uv+dx).x-vel(uv-dx).x+vel(uv+dy).y-vel(uv-dy).y;
+  pixel=vec4(mid+d/32.,0.,0.,1.);`);
+const solve=program(`
+  float p=pressure(uv-dx)+pressure(uv+dx)+pressure(uv-dy)+pressure(uv+dy);
+  pixel=vec4(mid+.25*(p-(texture(field,uv).r-mid)),0.,0.,1.);`);
+const project=program(`
+  vec2 v=vel(uv)-8.*vec2(pressure(uv+dx)-pressure(uv-dx),pressure(uv+dy)-pressure(uv-dy));
+  v*=smoothstep(vec2(0.),cell*3.,min(uv,1.-uv));
+  pixel=vec4(mid+v/16.,0.,1.);`);
+const dye=program(`
+  vec3 c=max(vec3(0.),texture(extra,uv-cell*vel(uv)).rgb*.973-.002);
+  const vec3 colors[3]=vec3[3](vec3(.02,1.,.73),vec3(.37,.16,1.),vec3(1.,.23,.41));
+  for(int i=0;i<3;i++){
+    vec2 r=(uv-jet(i))*vec2(1.8,1.);
+    c+=colors[i]*exp(-dot(r,r)*340.)*(energy[i]*.32+hit[i]*.79);
+  }
+  pixel=vec4(c,1.);`);
+const display=program(`
+  vec3 c=texture(field,uv).rgb;
+  float shine=length(texture(field,uv+dx+dy).rgb-c);
+  pixel=vec4(vec3(.016,.033,.081)+sqrt(c)*.85+shine*.62,1.);`);
+function target(zero){
+  const tex=gl.createTexture(), fb=gl.createFramebuffer();
+  gl.bindTexture(gl.TEXTURE_2D,tex);
+  for(const k of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.LINEAR);
+  for(const k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,W,H,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
+  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE)throw Error("fluid framebuffer");
+  gl.clearColor(zero,zero,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+  return {tex,fb};
+}
+let v=target(128/255),temp=target(128/255),div=target(0),p=target(128/255),q=target(128/255);
+let ink=target(0),next=target(0),t=0,energy=[0,0,0],hit=[0,0,0],frames=0;
+function draw(pass,out,a,b){
+  gl.bindFramebuffer(gl.FRAMEBUFFER,out?out.fb:null);
+  gl.viewport(0,0,out?W:canvas.width,out?H:canvas.height);
+  gl.useProgram(pass.p);
+  gl.uniform1f(pass.t,t);gl.uniform3fv(pass.energy,energy);gl.uniform3fv(pass.hit,hit);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,a.tex);
+  gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,(b||a).tex);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+}
+window.tick=bands=>{
+  if(!window.fluidReady)return false;
+  const w=Math.min(innerWidth,1280),h=Math.min(innerHeight,800);
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+  for(let i=0;i<3;i++){
+    const peak=Math.max(...bands.slice(3*i,3*i+3));
+    hit[i]=Math.max(0,peak-energy[i]);
+    energy[i]=energy[i]*.65+peak*.35;
+  }
+  t+=.028+.028*energy[0];
+  draw(advect,temp,v);
+  draw(divergence,div,temp);
+  for(let j=0;j<10;j++){draw(solve,q,div,p);[p,q]=[q,p];}
+  draw(project,v,temp,p);
+  draw(dye,next,v,ink);[ink,next]=[next,ink];
+  draw(display,null,ink);
+  frames++;
+  return !gl.isContextLost();
+};
+window.fluidReady=true;
+</script>

@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .config import PORTABLE_DOWNLOADS, Settings
+from .i18n import system_language
 from .postprocess import Completion
 
 
@@ -107,6 +108,9 @@ class Storage:
 
     def settings(self) -> Settings:
         saved = json.loads(self.get("settings", "{}"))
+        if "language" not in saved:
+            saved["language"] = system_language()
+            self.set("settings", json.dumps(saved, ensure_ascii=False))
         if self.portable_root is not None:
             saved.setdefault("download_path", PORTABLE_DOWNLOADS)
         self._convert_settings_paths(saved, self._decode_path)

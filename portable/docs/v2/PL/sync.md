@@ -1,0 +1,3 @@
+# Synchronizacja profilu · Argon2id / AES-256-GCM
+
+W menu torrentów utwórz kopię w OneDrive lub Syncthing. Hasło (minimum 12 znaków) nie jest zapisywane. Scal plik .mrtorprofile na drugim komputerze tym samym hasłem, a potem nową wersję na pierwszym. Ręczna synchronizacja obejmuje wygląd, limity, harmonogramy, kategorie, tagi, RSS i torrenty. Domyślnie pozostają lokalne ścieżki. Dane logowania, VPN, WebUI i pliki pozostają lokalne. Używaj zaufanych kopii zawierających adresy RSS i trackerów. Kopie w profile-backups korzystają z tego samego hasła. Przed scaleniem powstanie lokalna kopia. Nowe torrenty zostaną wstrzymane. Aktywne reguły RSS mogą rozpocząć pobieranie. Usunięcia nie są synchronizowane.

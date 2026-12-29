@@ -1,6 +1,10 @@
 from base64 import b64encode
 from dataclasses import replace
-from http.client import HTTPConnection, IncompleteRead
+from http.client import HTTPConnection, HTTPSConnection, IncompleteRead
+from tempfile import TemporaryDirectory
+import ssl
+import pyotp
+from mrtor.web_security import Access, fingerprint, identity, issue_token, recent_events, tls_context
 import json
 from queue import Queue
 import socket
@@ -15,13 +19,25 @@ from mrtor.web import LocalServer, SESSION_HEADER, StreamHandler, WebConfig, Web
 
 class WebTest(unittest.TestCase):
     def request(self, server, method, path, body=None, headers=None):
-        conn = HTTPConnection(*server.server_address[:2], timeout=3)
+        if server.tls:
+            conn = HTTPSConnection(*server.server_address[:2], timeout=4, context=self.context)
+        else:
+            conn = HTTPConnection(*server.server_address[:2], timeout=3)
         try:
             conn.request(method, path, body, headers or {})
             response = conn.getresponse()
             return response.status, dict(response.getheaders()), response.read()
         finally:
             conn.close()
+
+    def secure_server(self, config, dispatch):
+        profile = TemporaryDirectory()
+        self.addCleanup(profile.cleanup)
+        self.profile = profile.name
+        server = LocalServer("127.0.0.1", 0, WebHandler, dispatch, config=config, profile=self.profile)
+        self.addCleanup(server.close)
+        self.context = ssl.create_default_context(cafile=str(identity(self.profile, "127.0.0.1")[0]))
+        return server
 
     def test_web_authentication_ip_host_and_session_id(self):
         config = WebConfig.load(Settings(web_password_hash=password_hash("example password")))
@@ -30,10 +46,9 @@ class WebTest(unittest.TestCase):
             assert action == "rpc"
             future.set_result(rpc(type("Session", (), {"settings": Settings()})(), request))
 
-        server = LocalServer("127.0.0.1", 0, WebHandler, dispatch, config=config)
-        self.addCleanup(server.close)
+        server = self.secure_server(config, dispatch)
         auth = "Basic " + b64encode(b"mrtor:example password").decode()
-        self.assertEqual(self.request(server, "GET", "/")[0], 401)
+        self.assertIn(b'id="signin"', self.request(server, "GET", "/")[2])
         headers = {"Authorization": auth, "Content-Type": "application/json"}
         self.assertEqual(self.request(server, "GET", "/", headers={**headers, "Host": "external.test"})[0], 403)
         status, _, html = self.request(server, "GET", "/", headers=headers)
@@ -50,6 +65,66 @@ class WebTest(unittest.TestCase):
         self.assertNotIn(config.digest.hex(), result.decode())
         server.config = replace(config, allowed=())
         self.assertEqual(self.request(server, "GET", "/", headers=headers)[0], 403)
+
+    def test_https_otp_logout_and_replay(self):
+        secret = pyotp.random_base32()
+        cfg = WebConfig.load(Settings(web_password_hash=password_hash("fixture"), web_otp_secret=secret))
+        server = self.secure_server(cfg, None)
+        self.assertTrue(server.url.startswith("https://"))
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            HTTPSConnection(*server.server_address[:2], timeout=3).request("GET", "/")
+        headers = {"Content-Type": "application/json"}
+        auth = "Basic " + b64encode(b"mrtor:fixture").decode()
+        self.assertEqual(self.request(server, "POST", "/rpc", "{}", {"Authorization":auth})[0], 401)
+        data = dict(user="mrtor", password="fixture")
+        self.assertEqual(self.request(server, "POST", "/login", json.dumps(data), headers)[0], 401)
+        data["code"] = pyotp.TOTP(secret).now()
+        body = json.dumps(data)
+        self.assertEqual(self.request(server, "POST", "/login", body, {**headers,"Origin":"https://other.invalid"})[0], 403)
+        status, response, _ = self.request(server, "POST", "/login", body, headers)
+        self.assertEqual(status, 204)
+        cookie = response["Set-Cookie"]
+        for flag in ("Secure", "HttpOnly", "SameSite=Strict"):
+            self.assertIn(flag, cookie)
+        self.assertEqual(self.request(server, "POST", "/login", body, headers)[0], 401)
+        self.assertFalse(Access(self.profile).verify_otp(secret, data["code"]))
+        headers["Cookie"] = cookie.split(";")[0]
+        self.assertIn(b'id="logout"', self.request(server, "GET", "/", headers=headers)[2])
+        self.assertEqual(self.request(server, "POST", "/rpc", "{}", headers)[0], 409)
+        self.assertEqual(self.request(server, "POST", "/logout", "{}", headers)[0], 204)
+        self.assertEqual(self.request(server, "POST", "/rpc", "{}", headers)[0], 401)
+        events = recent_events(self.profile)
+        self.assertTrue(any(row[2:] == ("login", "ok") for row in events))
+        for value in (secret, "fixture", headers["Cookie"], data["code"]):
+            self.assertNotIn(value, str(events))
+
+    def test_token_expiry_revocation_and_limit(self):
+        raw, digest, expires = issue_token()
+        cfg = WebConfig.load(Settings(web_password_hash=password_hash("fixture"),
+                                      web_token_digest=digest, web_token_expires=expires))
+        server = self.secure_server(cfg, lambda _, args, f: f.set_result({"result":"success"}))
+        headers = {"Authorization":"Bearer " + raw, "Content-Type":"application/json"}
+        status, reply, _ = self.request(server, "POST", "/rpc", "{}", headers)
+        self.assertEqual(status, 409)
+        headers[SESSION_HEADER] = reply[SESSION_HEADER]
+        self.assertEqual(self.request(server, "POST", "/rpc", "{}", headers)[0], 200)
+        server.reconfigure(replace(cfg, token_expires=1))
+        self.assertEqual(self.request(server, "POST", "/rpc", "{}", headers)[0], 401)
+        server.reconfigure(replace(cfg, token_hash=""))
+        for _ in range(4):
+            self.assertEqual(self.request(server, "POST", "/rpc", "{}", headers)[0], 401)
+        self.assertEqual(self.request(server, "POST", "/rpc", "{}", headers)[0], 429)
+        self.assertEqual(recent_events(self.profile)[0][-1], "blocked")
+        restored = Access(self.profile)
+        self.assertTrue(restored.blocked("127.0.0.1"))
+        self.assertFalse(restored.blocked("127.0.0.2"))
+        cert, _ = identity(self.profile, "127.0.0.1")
+        before = fingerprint(cert)
+        tls_context(self.profile, "127.0.0.1")
+        self.assertEqual(fingerprint(cert), before)
+        self.assertNotIn(raw, str(recent_events(self.profile)))
+        with patch("mrtor.web_security.time.monotonic", return_value=10**12):
+            self.assertFalse(server.access.blocked("127.0.0.1"))
 
     def test_media_ranges_use_file_offsets_and_verified_piece_data(self):
         media = Media("a" * 32, "example <name>.mp4", "video/mp4", 3, 10, 8, "en")

@@ -89,7 +89,7 @@ class StatisticsDialog(QDialog):
         for (key, field), label in self.labels.items():
             value = report[key][field]
             if field == "ratio":
-                label.setText((f"{value:.2f}".replace(".", ",") if language() == "ru" else f"{value:.2f}")
+                label.setText((f"{value:.2f}".replace(".", ",") if language() != "en" else f"{value:.2f}")
                               if value is not None else "—")
             else:
                 label.setText(size_text(value))

@@ -22,6 +22,7 @@
   #seek { width: 100%; margin: 0; min-height: 30px; accent-color: #6ef2cd; }
 </style>
 <main>
+  <strong>MrTor</strong>{{language_picker}}
   <h1>{{name}}</h1>
   <section class="panel">
     {{player}}
@@ -35,20 +36,55 @@
   </section>
 </main>
 <script>
-const en = document.documentElement.lang === 'en';
-const text = en ? {
+const text = {
+fr: {
+  loading:'Mise en mémoire tampon…', ready:'Prêt à lire', playing:'Lecture', paused:'En pause',
+  waiting:'En attente des blocs…', ended:'Lecture terminée', error:'Lecture interrompue. Rechargez la page ou utilisez un autre lecteur.',
+  address:'Copier l’adresse du flux', copied:'Adresse copiée', select:'Copiez l’adresse sélectionnée', seek:'Avancer pendant le chargement'
+}, 'pt-BR': {
+  loading:'Carregando os primeiros blocos…', ready:'Pronto para reproduzir', playing:'Reproduzindo', paused:'Pausado',
+  waiting:'Aguardando os blocos…', ended:'Reprodução concluída', error:'Reprodução interrompida. Recarregue a página ou use outro reprodutor.',
+  address:'Copiar URL do fluxo', copied:'URL copiada', select:'Copie o endereço selecionado', seek:'Avançar durante o carregamento'
+}, pl: {
+  loading:'Buforowanie pierwszych części…', ready:'Gotowe do odtwarzania', playing:'Odtwarzanie', paused:'Pauza',
+  waiting:'Oczekiwanie na części…', ended:'Koniec odtwarzania', error:'Odtwarzanie przerwane. Odśwież stronę lub użyj innego odtwarzacza.',
+  address:'Kopiuj adres strumienia', copied:'Skopiowano adres', select:'Skopiuj zaznaczony adres', seek:'Przewijanie podczas buforowania'
+}, it: {
+  loading:'Caricamento dei primi blocchi…', ready:'Pronto per la riproduzione', playing:'Riproduzione', paused:'In pausa',
+  waiting:'In attesa dei blocchi…', ended:'Riproduzione terminata', error:'Riproduzione interrotta. Ricarica la pagina o usa un altro lettore.',
+  address:'Copia indirizzo del flusso', copied:'Indirizzo copiato', select:'Copia l’indirizzo selezionato', seek:'Avanza durante il caricamento'
+},
+de: {
+  loading:'Erste Teile werden gepuffert…', ready:'Wiedergabe bereit', playing:'Wiedergabe', paused:'Pausiert',
+  waiting:'Warten auf angeforderte Teile…', ended:'Wiedergabe beendet',
+  error:'Wiedergabe gestoppt. Seite neu laden oder Stream in einem anderen Player öffnen.',
+  address:'URL für Mediaplayer kopieren', copied:'Stream-URL kopiert', select:'Markierte Adresse kopieren',
+  seek:'Beim Puffern spulen'
+}, es: {
+  loading:'Cargando primeras piezas…', ready:'Listo para reproducir', playing:'Reproduciendo', paused:'En pausa',
+  waiting:'Esperando las piezas solicitadas…', ended:'Reproducción finalizada',
+  error:'Reproducción interrumpida. Recarga la página o abre el flujo en otro reproductor.',
+  address:'Copiar URL para un reproductor', copied:'URL copiada', select:'Copia la dirección seleccionada',
+  seek:'Desplazarse durante la carga'
+}, tr: {
+  loading:'İlk parçalar arabelleğe alınıyor…', ready:'Oynatmaya hazır', playing:'Oynatılıyor', paused:'Duraklatıldı',
+  waiting:'İstenen parçalar bekleniyor…', ended:'Oynatma bitti',
+  error:'Oynatma durdu. Sayfayı yenileyin veya akışı başka bir oynatıcıda açın.',
+  address:'Oynatıcı için adresi kopyala', copied:'Akış adresi kopyalandı', select:'Seçili adresi kopyalayın',
+  seek:'Arabelleğe alırken konum seç'
+}, en: {
   loading:'Buffering the first pieces…', ready:'Ready to play', playing:'Playing', paused:'Paused',
   waiting:'Waiting for the requested pieces…', ended:'Playback finished',
   error:'Playback stopped. Try reloading or open the stream in another media player.',
   address:'Copy URL for a media player', copied:'Stream URL copied', select:'Copy the selected address',
   seek:'Seek while buffering'
-} : {
+}, ru: {
   loading:'Буферизация первых кусков…', ready:'Готово к воспроизведению', playing:'Воспроизведение', paused:'На паузе',
   waiting:'Ожидание запрошенных кусков…', ended:'Воспроизведение завершено',
   error:'Воспроизведение прервалось. Обновите страницу или откройте поток в другом плеере.',
   address:'Копировать адрес для медиаплеера', copied:'Адрес потока скопирован', select:'Скопируйте выделенный адрес',
   seek:'Перемотка во время буферизации'
-};
+}}[document.documentElement.lang];
 const media = document.getElementById('media');
 const status = document.getElementById('status');
 const copy = document.getElementById('copy');

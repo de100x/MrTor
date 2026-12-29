@@ -54,7 +54,10 @@ class PortableUpdateTests(unittest.TestCase):
                 parse_manifest(dict(valid, sha256=digest), self.repo, "1.9.9")
 
     def test_release_check_uses_public_download_when_rest_api_is_rate_limited(self):
-        manifest = {"version": "2.0.0", "size": 20, "sha256": "a" * 64}
+        from mrtor import __version__
+        major, minor, patch_number = map(int, __version__.split("."))
+        next_version = f"{major}.{minor}.{patch_number + 1}"
+        manifest = {"version": next_version, "size": 20, "sha256": "a" * 64}
         url = f"{self.base}/latest/download/{UPDATE_MANIFEST}"
 
         def github(request, accept):
@@ -64,8 +67,17 @@ class PortableUpdateTests(unittest.TestCase):
             return BytesIO(json.dumps(manifest).encode("utf-8"))
 
         with patch("mrtor.updates._github", side_effect=github) as request:
-            self.assertEqual(check_release(self.repo).version, "2.0.0")
+            self.assertEqual(check_release(self.repo).version, next_version)
         request.assert_called_once_with(url, "application/octet-stream")
+
+    def test_invalid_update_repositories_fail_before_any_request(self):
+        invalid_repositories = ("", "/MrTor", "de100x/MrTor/extra", "https://github.com/de100x/MrTor")
+        for repository in invalid_repositories:
+            with self.subTest(repository=repository), patch(
+                    "mrtor.updates._github", side_effect=AssertionError("unexpected update request")) as request:
+                with self.assertRaises(ValueError):
+                    check_release(repository)
+                request.assert_not_called()
 
     def test_check_reports_unavailable_or_invalid_public_metadata(self):
         for code, expected in ((404, "отсутствует файл"), (403, "ограничил доступ"), (429, "ограничил доступ")):

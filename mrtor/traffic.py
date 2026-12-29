@@ -23,6 +23,7 @@ class Traffic:
             store.set("traffic_baseline", saved)
         self.baseline = json.loads(saved)
         self.session = (0, 0)
+        self.external_bytes = 0
         self.last_sample = monotonic()
         self.next_poll = self.last_sample
 
@@ -46,7 +47,7 @@ class Traffic:
     def summary(self):
         start = date.today() - timedelta(days=29)
         totals, days = self.store.traffic(start.isoformat())
-        return {"current-stats": self.totals(*self.session),
+        return {"current-stats": self.totals(self.session[0] + self.external_bytes, self.session[1]),
                 "cumulative-stats": self.totals(*(a + b for a, b in zip(totals, self.baseline))),
                 "days": [{"date": day, "downloadedBytes": down, "uploadedBytes": up,
                           "downloadRate": round(down / seconds) if seconds > 0 else 0,

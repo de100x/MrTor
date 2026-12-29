@@ -7,7 +7,7 @@ from PySide6.QtCore import QSize, Qt, QTime, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QSpinBox, QStackedWidget, QTableWidget,
+                               QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTableWidget,
                                QTableWidgetItem, QTimeEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
@@ -18,10 +18,17 @@ from .config import Category, Feed, Rule, SearchPlugin, SearchSource, SEED_ACTIO
 from .ip_filter import manual_addresses
 from .network_mode import MODES
 from .postprocess import validate_template
+from .organize import LABELS as MEDIA
+from .threat_text import TEXT as SECURITY
+from . import vpn
+from . import telegram_bot
+from .rss_dialog import Assistant, WORDS as RSS_WORDS
 from .search import validate_search_url
 from .theme import icon
 from .transfer_view import size_text
 from .web import WebConfig, http_url, password_hash
+from .web_controls import add_controls, LABELS
+from .i18n import language
 
 
 @dataclass(frozen=True)
@@ -86,7 +93,7 @@ class Form:
             elif kind == "time":
                 widget = QTimeEdit(QTime.fromString(value, "HH:mm"))
                 widget.setDisplayFormat("HH:mm")
-            elif kind in ("category", "feed", "encryption", "theme", "language", "priority", "seed_action", "network_mode"):
+            elif kind in ("category", "feed", "encryption", "theme", "language", "priority", "seed_action", "network_mode", "vpn_interface"):
                 widget = QComboBox()
                 if kind == "encryption":
                     choices = [(tr('Предпочитать шифрование'), 1), (tr('Только зашифрованные соединения'), 0),
@@ -103,6 +110,9 @@ class Form:
                     choices = [(tr(label), action) for action, label in SEED_ACTIONS]
                 elif kind == "network_mode":
                     choices = [(tr(label), mode) for mode, label in MODES]
+                elif kind == "vpn_interface":
+                    choices = [(vpn.labels(language())[1], "")]
+                    choices.extend((nic.label + " · " + (nic.address or "—"), nic.uid) for nic in vpn.adapters())
                 else:
                     choices = [(tr('Все ленты'), "")] + [(url, url) for url in feeds]
                 for label, item in choices:
@@ -135,6 +145,7 @@ class Form:
                     browse.clicked.connect(lambda _, entry=widget: self.pick_python_file(parent, entry))
                 row.addWidget(browse)
             self.inputs[field.key] = widget
+            widget.setAccessibleName(tr(field.label))
             layout.addRow(tr(field.label), container)
 
     @staticmethod
@@ -349,7 +360,7 @@ SEED_GOAL = (Field("ratio_limit", "Целевой ратио", "ratio"), Field("
              Field("seed_action", "При достижении цели", "seed_action"))
 FINISH_FIELDS = (Field("finish_folder", "Шаблон подпапки"), Field("finish_name", "Шаблон имени файла"))
 WEB = (Field("web_enabled", "Включить WebUI и API", "bool"), Field("web_host", "IP-адрес прослушивания"),
-       Field("web_port", "HTTP-порт", "port"), Field("web_allow", "Разрешённые IP и подсети"),
+       Field("web_port", "HTTPS · TCP", "port"), Field("web_allow", "Разрешённые IP и подсети"),
        Field("web_user", "Имя пользователя"), Field("web_password", "Новый пароль", "password"))
 RECORDS = {
     "categories": ("Категории", Category, (Field("name", "Название"), Field("path", "Папка загрузок", "path"),
@@ -389,12 +400,29 @@ class RecordDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.addWidget(heading(title))
+        if section == "rules":
+            assistant = QPushButton(RSS_WORDS[language()][0] + "…")
+            assistant.clicked.connect(lambda: self.assist(entries))
+            layout.addWidget(assistant)
         form = form_layout()
         self.form = Form(self, form, fields, values, [item["name"] for item in entries["categories"]],
                          [item["url"] for item in entries["feeds"]])
         layout.addLayout(form)
         layout.addStretch()
         layout.addWidget(buttons(self))
+
+    def assist(self, entries):
+        helper = Assistant(self, entries)
+        if helper.exec() != QDialog.DialogCode.Accepted:
+            return
+        draft = helper.draft
+        inputs = self.form.inputs
+        inputs["include"].setText(draft.include)
+        inputs["exclude"].setText(draft.exclude)
+        for field in ("category", "feed"):
+            value = getattr(draft, field)
+            if value:
+                inputs[field].setCurrentIndex(inputs[field].findData(value))
 
     def accept(self):
         values = self.form.values()
@@ -537,38 +565,58 @@ class SettingsDialog(QDialog):
                  startup_note=""):
         super().__init__(parent)
         self.setWindowTitle(tr('Настройки · MrTor'))
-        self.resize(900, 610)
+        self.resize(980, 670)
         self.entries = settings.pack()
         self.entries["web_password"] = ""
+        self.entries.update(bot_token="", bot_clear=False)
+        self.original_user = settings.web_user
+        self.original_otp = settings.web_otp_secret
+        self.original_token = settings.web_token_digest
         self.result_data = None
         self.forms = []
         self.keys = []
         self.pages = []
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setContentsMargins(16, 16, 16, 14)
+        layout.setSpacing(14)
         columns = QHBoxLayout()
+        columns.setSpacing(16)
+        navigation = QVBoxLayout()
+        self.section_filter = QLineEdit()
+        self.section_filter.setPlaceholderText(tr("Искать") + "…")
+        self.section_filter.setAccessibleName(tr("Искать") + " · " + tr("Настройки"))
+        self.section_filter.setClearButtonEnabled(True)
+        navigation.addWidget(self.section_filter)
         self.tree = QTreeWidget()
+        self.tree.setObjectName("settingsNav")
+        self.tree.setAccessibleName(tr("Настройки"))
         self.tree.setHeaderHidden(True)
-        self.tree.setFixedWidth(185)
+        self.tree.setFixedWidth(230)
+        self.tree.setIndentation(12)
+        self.tree.setWordWrap(True)
         self.tree.setRootIsDecorated(False)
         self.stack = QStackedWidget()
-        columns.addWidget(self.tree)
+        navigation.addWidget(self.tree, 1)
+        columns.addLayout(navigation)
         columns.addWidget(self.stack, 1)
         layout.addLayout(columns, 1)
         layout.addWidget(buttons(self))
-        self._form("general", tr('Общие'), GENERAL,
+        self._form("general", tr('Общие'), GENERAL + (Field("media_sort", MEDIA[language()][5], "bool"),
+                   Field("inspect_completed", SECURITY[language()][13], "bool")),
                    tr('Новые раздачи сохраняются в папку по умолчанию, если другой путь не указан при добавлении или в категории.'),
                    portable_downloads=portable_downloads, startup_note=startup_note)
         self._form("connection", tr('Соединение'), CONNECTION, tr('Изменение порта может занять несколько секунд.'))
         self._form("limits", tr('Очередь и скорость'), LIMITS, tr('Квота учитывает скачивание и отдачу. При достижении лимита очередь ждёт начала новых суток или месяца. Ноль снимает лимит.'))
-        web_panel = self._form("web", tr("WebUI и API"), WEB,
-                               tr("Для доступа с телефона укажите IP компьютера в локальной сети и разрешите IP телефона или его подсеть. Используйте доверенную сеть, поскольку HTTP передаёт пароль без шифрования."))
+        web_panel = self._form("web", tr("WebUI и API"), WEB, LABELS[language()][0])
+        from .password_link import password_link
+        web_panel.layout().itemAt(2).layout().addRow(password_link())
+        add_controls(self, web_panel, settings)
         web_form = self.forms[-1]
         if settings.web_password_hash:
             web_form.inputs["web_password"].setPlaceholderText(tr("Оставьте пустым, чтобы сохранить пароль"))
         if settings.web_enabled:
             open_web = QPushButton(tr("Открыть WebUI"))
-            open_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(http_url(settings.web_host, settings.web_port))))
+            open_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(http_url(settings.web_host, settings.web_port, True))))
             web_panel.layout().insertWidget(web_panel.layout().count() - 1, open_web)
         self._form("seed_goal", tr("Цели раздачи"), SEED_GOAL,
                    tr("Ноль отключает цель. Достаточно ратио или времени. Дополнительные цели задаются в категории и тегах."))
@@ -583,6 +631,38 @@ class SettingsDialog(QDialog):
                     Field("vpn_pause", "Пауза при VPN", "bool"),
                     Field("vpn_down", "VPN · скачивание", "rate"), Field("vpn_up", "VPN · отдача", "rate")),
                    tr("Дом использует обычные лимиты, Ночь — альтернативные. Автоматический режим учитывает тип подключения и расписание."))
+        from . import schedule_dialog
+        w = schedule_dialog.words()
+        fields = [Field("week_enabled", w[1], "bool")]
+        for prefix, enabled, title, names in (("game", "games_enabled", w[2], w[4]),
+                                               ("call", "calls_enabled", w[3], w[5])):
+            fields.extend((Field(enabled, title, "bool"), Field(prefix + "_processes", names),
+                           Field(prefix + "_down", title + " · " + tr("Скачивание"), "rate"),
+                           Field(prefix + "_up", title + " · " + tr("Отдача"), "rate")))
+        panel = self._form("smart", w[0], fields, w[6])
+        panel.layout().itemAt(2).layout().insertRow(1, schedule_dialog.WeeklyEditor(self.entries["week_slots"]))
+        words = vpn.labels(language())
+        self._form("vpn", words[0], (Field("vpn_interface", words[0], "vpn_interface"),), words[6])
+        bot = telegram_bot.WORDS[language()]
+        self._form("telegram", "Telegram", (
+            Field("bot_enabled", bot[0], "bool"), Field("bot_token", bot[1], "password"),
+            Field("bot_ids", bot[2]), Field("bot_alerts", bot[3], "bool"),
+            Field("bot_down", bot[15], "rate"), Field("bot_up", bot[16], "rate"),
+            Field("bot_clear", bot[4], "bool")), bot[5] + " " + bot[21] + ".")
+        if settings.bot_secret:
+            self.forms[-1].inputs["bot_token"].setPlaceholderText("••••••••")
+        from .subtitle_text import words as subtitle_words
+        sub = subtitle_words(language())
+        self.entries.update(subtitle_key="", subtitle_user="", subtitle_password="", subtitle_clear=False)
+        if not settings.subtitle_languages:
+            self.entries["subtitle_languages"] = ",".join(dict.fromkeys([language().lower(), "en"]))
+        self._form("subtitles", sub[0], (
+            Field("subtitle_enabled", sub[1], "bool"), Field("subtitle_languages", sub[2]),
+            Field("subtitle_key", "OpenSubtitles API Key", "password"),
+            Field("subtitle_user", "Имя пользователя"), Field("subtitle_password", "Новый пароль", "password"),
+            Field("subtitle_clear", sub[3], "bool")), sub[4])
+        if settings.subtitle_secret:
+            self.forms[-1].inputs["subtitle_key"].setPlaceholderText("••••••••")
         automation = QTreeWidgetItem(self.tree, [tr('Автоматизация')])
         automation.setFlags(automation.flags() & ~Qt.ItemFlag.ItemIsSelectable)
         for key, (name, _, _, _) in RECORDS.items():
@@ -591,11 +671,43 @@ class SettingsDialog(QDialog):
             self._add_page(key, name, page, automation if key in (
                 "watches", "feeds", "rules", "search_sources", "search_plugins") else self.tree)
         self.tree.expandAll()
+        self.tree.setItemsExpandable(False)
+        self.empty_results = heading(tr("Ничего не найдено"), "muted")
+        self.empty_results.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.stack.addWidget(self.empty_results)
+        self.section_filter.textChanged.connect(self._filter_sections)
+        self.section_filter.returnPressed.connect(self.tree.setFocus)
+        for action in self.findChildren(QPushButton):
+            action.setAutoDefault(False)
         self.tree.currentItemChanged.connect(self._show_page)
         self.tree.setCurrentItem(next(item for key, item in self.keys if key == section))
 
+    def _filter_sections(self, query):
+        query = query.strip().casefold()
+        visible = []
+        for _, item in self.keys:
+            page = self.stack.widget(item.data(0, Qt.ItemDataRole.UserRole))
+            terms = [item.text(0), item.parent().text(0) if item.parent() else ""]
+            if isinstance(page, QScrollArea):
+                for kind in (QLabel, QCheckBox, QPushButton):
+                    terms.extend(widget.text() for widget in page.widget().findChildren(kind))
+            match = any(query in term.casefold() for term in terms)
+            item.setHidden(not match)
+            if match:
+                visible.append(item)
+        for i in range(self.tree.topLevelItemCount()):
+            group = self.tree.topLevelItem(i)
+            if group.childCount():
+                group.setHidden(all(group.child(j).isHidden() for j in range(group.childCount())))
+        if not visible:
+            self.stack.setCurrentWidget(self.empty_results)
+        else:
+            if self.tree.currentItem() not in visible:
+                self.tree.setCurrentItem(visible[0])
+            self._show_page(self.tree.currentItem())
+
     def _show_page(self, item):
-        if item is not None:
+        if item is not None and item.data(0, Qt.ItemDataRole.UserRole) is not None:
             self.stack.setCurrentIndex(item.data(0, Qt.ItemDataRole.UserRole))
             if isinstance(self.stack.currentWidget(), RecordPage):
                 page = self.stack.currentWidget()
@@ -608,13 +720,22 @@ class SettingsDialog(QDialog):
 
     def _form(self, key, title, fields, hint, *, portable_downloads=None, startup_note=""):
         panel = QFrame()
+        panel.setObjectName("settingsPage")
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(16, 8, 4, 0)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(12)
         layout.addWidget(heading(title))
         note = heading(hint, "muted")
         note.setWordWrap(True)
         layout.addWidget(note)
+        if key == "telegram":
+            invite = QLabel(f'{telegram_bot.INVITE[language()]} '
+                            f'<a href="{telegram_bot.CHANNEL_URL}">@MrTor_channel</a>')
+            invite.setWordWrap(True)
+            invite.setOpenExternalLinks(True)
+            layout.addWidget(invite)
         form = form_layout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         fields_form = Form(self, form, fields, self.entries)
         self.forms.append(fields_form)
         if portable_downloads is not None:
@@ -632,7 +753,11 @@ class SettingsDialog(QDialog):
             form.addRow(tr("Обработчик ссылок Windows"), register)
         layout.addLayout(form)
         layout.addStretch()
-        self._add_page(key, title, panel, self.tree)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(panel)
+        self._add_page(key, title, scroll, self.tree)
         return panel
 
     def accept(self):
@@ -640,6 +765,20 @@ class SettingsDialog(QDialog):
             self.entries.update(form.values())
         if not self.entries["download_path"]:
             QMessageBox.warning(self, tr('Папка сохранения'), tr('Выберите папку сохранения по умолчанию'))
+            return
+        from . import subtitles, subtitle_text
+        try:
+            subtitles.configure(self.entries)
+        except (ValueError, AttributeError, OSError, TypeError):
+            sub = subtitle_text.words(language())
+            QMessageBox.warning(self, sub[0], sub[5])
+            return
+        try:
+            configured = self.entries.copy()
+            telegram_bot.configure(configured)
+            self.entries = configured
+        except (ValueError, AttributeError, OSError):
+            QMessageBox.warning(self, "Telegram", telegram_bot.WORDS[language()][6])
             return
         password = self.entries.pop("web_password")
         try:
@@ -649,6 +788,9 @@ class SettingsDialog(QDialog):
             return
         if password:
             self.entries["web_password_hash"] = password_hash(password)
+        if (password or self.entries["web_user"] != self.original_user or
+                self.entries["web_otp_secret"] != self.original_otp) and self.entries["web_token_digest"] == self.original_token:
+            self.entries["web_token_digest"], self.entries["web_token_expires"] = "", 0
         if self.entries["web_enabled"]:
             try:
                 WebConfig.load(Settings.unpack(self.entries))

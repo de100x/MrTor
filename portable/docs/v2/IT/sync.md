@@ -1,0 +1,3 @@
+# Sincronizzazione profilo · Argon2id / AES-256-GCM
+
+Dal menu torrent crea una copia in OneDrive o Syncthing. La password (almeno 12 caratteri) non viene salvata. Unisci il file .mrtorprofile sul secondo PC con la stessa password, poi la nuova versione sul primo. La sincronizzazione manuale comprende aspetto, limiti, orari, categorie, tag, RSS e torrent. I percorsi locali sono predefiniti. Credenziali, VPN, WebUI e file restano locali. Usa solo copie fidate perché contengono URL RSS e tracker. I backup in profile-backups usano la stessa password. Prima dell’unione viene creata una copia locale. I nuovi torrent sono in pausa. Le regole RSS attive possono avviare download. Le eliminazioni non si sincronizzano.

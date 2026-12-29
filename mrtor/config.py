@@ -5,7 +5,7 @@ from pathlib import Path
 from .i18n import LANGUAGES
 
 PORTABLE_DOWNLOADS = "Downloads"
-THEMES = (("system", "Системная"), ("light", "Светлая"), ("dark", "Тёмная"))
+THEMES = (("system", "Системная"), ("light", "Светлая"), ("dark", "Тёмная"), ("oldschool", "OldSchool"), ("retro", "RetroAmp"))
 SEED_ACTIONS = (("pause", "Пауза"), ("super", "Суперсидирование"))
 
 
@@ -79,13 +79,38 @@ class Rule:
 
 
 @dataclass
+class WeekSlot:
+    days: int = 31
+    start: str = "09:00"
+    end: str = "18:00"
+    down: int = 2048
+    up: int = 128
+    pause: bool = False
+
+    def matches(self, now):
+        day = now.weekday()
+        clock = now.strftime("%H:%M")
+        if self.start < self.end:
+            if not self.start <= clock < self.end:
+                return False
+        elif self.start > self.end:
+            if clock < self.end:
+                day = (day - 1) % 7
+            elif clock < self.start:
+                return False
+        return bool(self.days & (1 << day))
+
+
+@dataclass
 class Settings:
     download_path: str = field(default_factory=lambda: str(Path.home() / "Downloads"))
     completed_path: str = ""
+    media_sort: bool = False
     port: int = 51413
     daily_mib: int = 0
     monthly_mib: int = 0
     scan_completed: bool = False
+    inspect_completed: bool = True
     dht: bool = True
     pex: bool = True
     upnp: bool = True
@@ -102,6 +127,16 @@ class Settings:
     metered_down: int = 256
     metered_up: int = 64
     vpn_pause: bool = False
+    vpn_interface: str = ""
+    bot_enabled: bool = False
+    subtitle_enabled: bool = False
+    subtitle_languages: str = ""
+    subtitle_secret: str = field(default="", repr=False)
+    bot_secret: str = field(default="", repr=False)
+    bot_ids: str = ""
+    bot_alerts: bool = True
+    bot_down: int = 0
+    bot_up: int = 0
     vpn_down: int = 1024
     vpn_up: int = 256
     schedule: bool = False
@@ -114,6 +149,16 @@ class Settings:
     watches: list[Watch] = field(default_factory=list)
     feeds: list[Feed] = field(default_factory=list)
     search_sources: list[SearchSource] = field(default_factory=list)
+    week_enabled: bool = False
+    week_slots: list[WeekSlot] = field(default_factory=list)
+    games_enabled: bool = False
+    game_processes: str = "cs2.exe, dota2.exe, FortniteClient-Win64-Shipping.exe, VALORANT-Win64-Shipping.exe, Minecraft.Windows.exe"
+    game_down: int = 2048
+    game_up: int = 128
+    calls_enabled: bool = False
+    call_processes: str = "Zoom.exe, Teams.exe, ms-teams.exe, Discord.exe, Telegram.exe, chrome.exe, msedge.exe, firefox.exe"
+    call_down: int = 1024
+    call_up: int = 96
     search_plugins: list[SearchPlugin] = field(default_factory=list)
     rules: list[Rule] = field(default_factory=list)
     theme: str = "dark"
@@ -133,6 +178,9 @@ class Settings:
     web_allow: str = "127.0.0.1, ::1"
     web_user: str = "mrtor"
     web_password_hash: str = ""
+    web_otp_secret: str = ""
+    web_token_digest: str = ""
+    web_token_expires: int = 0
 
     @classmethod
     def unpack(cls, payload: dict) -> "Settings":
@@ -143,7 +191,7 @@ class Settings:
             values["language"] = cls.language
         for key, kind in (("categories", Category), ("tags", TagLimit), ("watches", Watch),
                           ("feeds", Feed), ("rules", Rule), ("search_sources", SearchSource),
-                          ("search_plugins", SearchPlugin)):
+                          ("week_slots", WeekSlot), ("search_plugins", SearchPlugin)):
             values[key] = [kind(**item) for item in values.get(key, [])]
         return cls(**values)
 

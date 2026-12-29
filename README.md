@@ -13,7 +13,17 @@ MrTor is a portable BitTorrent client for Windows that lets you move unfinished 
 
 **Before the move → reopened offline → peer reconnected.** In this local Windows test, MrTor restored 33% before the test peer reconnected. The transfer then reached 78% and finished with a byte-for-byte match. The audio job stayed paused. [Static screenshot](docs/media/mrtor.png)
 
-## What's new in 1.0.4
+## MrTor 2.0.0
+
+Move a download to another PC on your LAN with a QR code, then control it from your phone over HTTPS. MrTor runs from a writable Windows folder and keeps its profile beside the executable.
+
+- **Remote control** — [WebUI with two-factor authentication](portable/docs/v2/EN/webui.md), [PWA notifications](portable/docs/v2/EN/pwa.md) and a [personal Telegram bot](portable/docs/v2/EN/telegram.md).
+- **Playback** — switch audio tracks, toggle embedded subtitles and play an album in order. The base app includes a visualizer. [WebGL fluid effects](portable/docs/v2/EN/player.md) are a separate download.
+- **Network and storage** — [VPN Kill Switch](portable/docs/v2/EN/vpn.md), [smart schedules](portable/docs/v2/EN/scheduler.md), [disk health](portable/docs/v2/EN/health.md) and automatic port selection on first launch.
+
+[All 17 guides](portable/docs/v2/EN/index.md) · [Release notes in English and Russian](change.txt) · [Download v2.0.0 and checksums](https://github.com/de100x/MrTor/releases/tag/v2.0.0)
+
+## Track changes to torrents
 
 When a local torrent file or a tracked RSS entry changes, MrTor highlights the torrent in amber. Right-click it to review added, removed and resized files. Confirm the update to recheck the existing data and download only the pieces that still need to be fetched. Removed files stay on disk.
 
@@ -22,7 +32,7 @@ You can also open a source page from torrent metadata, see the estimated time re
 ## Quick start on Windows 10 or 11
 
 1. Download the release asset ending in **Windows-x64-Portable.zip**. Extract the entire folder somewhere writable.
-2. Open **MrTor.exe**. The first launch uses Russian. Choose **Настройки → Общие → Язык интерфейса** to switch to English.
+2. Open **MrTor.exe**. MrTor detects the system language on first launch. Choose from nine languages below the logo.
 3. Choose **Add .torrent** or **Magnet link**. Keep the default Downloads folder to make the data portable.
 
 ## Move MrTor to another PC
@@ -43,7 +53,7 @@ Imported torrents start paused. MrTor can reuse compatible resume data. Changed 
 
 ## Control downloads on your local network
 
-In **Settings**, enable the Web UI and set a password. Open http://127.0.0.1:9091/ on the same PC. For another device, bind to the PC’s LAN address and allow the device’s IP. Use a trusted network because HTTP Basic credentials travel without encryption. [Supported RPC methods and examples](docs/web-api.md)
+Enable HTTPS in WebUI settings, set a password and check the certificate fingerprint before signing in. For LAN access, bind to the computer’s LAN address and allow the phone’s IP. [Setup and API examples](portable/docs/web-api.md)
 
 ## More features
 
@@ -54,14 +64,14 @@ In **Settings**, enable the Web UI and set a password. Open http://127.0.0.1:909
 
 ## Updates
 
-Choose **Check for updates** in the Windows portable build. Before installing, MrTor verifies the ZIP size and SHA-256, saves torrent state and backs up the database in the profile’s Backups folder. [Release history](https://github.com/de100x/MrTor/releases)
+The Windows portable app checks daily. Click the version at the bottom to check manually. Compatible WebGL files carry over automatically. Before installing, MrTor verifies the ZIP size and SHA-256, saves torrent state and backs up the database in the profile’s Backups folder. [Release history](https://github.com/de100x/MrTor/releases)
 
 ### Verify a portable ZIP in PowerShell
 
 Download the Windows portable ZIP and `MrTor-update.json` from the same [GitHub release](https://github.com/de100x/MrTor/releases). Before extracting the ZIP, adjust both paths below and run the whole block in PowerShell.
 
 ```powershell
-$zip = '.\MrTor downloads\MrTor-1.0.4-Windows-x64-Portable.zip'
+$zip = '.\MrTor downloads\MrTor-2.0.0-Windows-x64-Portable.zip'
 $json = '.\MrTor downloads\MrTor-update.json'
 try {
     $meta = Get-Content -LiteralPath $json -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -99,7 +109,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m mrtor
 ```
 
-For a Windows portable build, install requirements-build.txt in the virtual environment and run `python tools/build_portable.py`. Publish the ZIP and MrTor-update.json from the same build together.
+For a Windows portable build, install requirements-build.txt in the virtual environment and run `python tools/build_portable.py`. Keep both ZIPs, MrTor-update.json and checksums from the same build together.
 
 ## Roadmap and feedback
 
