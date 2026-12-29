@@ -25,7 +25,7 @@ MAGNET = "magnet:?xt=urn:btih:" + "a" * 40 + "&dn=Example"
 
 class BotTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=".runtime")
+        tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
 
