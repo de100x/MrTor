@@ -66,6 +66,30 @@ Enable HTTPS in WebUI settings, set a password and check the certificate fingerp
 
 The Windows portable app checks daily. Click the version at the bottom to check manually. Compatible WebGL files carry over automatically. Before installing, MrTor verifies the ZIP size and SHA-256, saves torrent state and backs up the database in the profile’s Backups folder. [Release history](https://github.com/de100x/MrTor/releases)
 
+### Verify a portable ZIP in PowerShell
+
+Download the Windows portable ZIP and `MrTor-update.json` from the same [GitHub release](https://github.com/de100x/MrTor/releases). Before extracting the ZIP, adjust both paths below and run the whole block in PowerShell.
+
+```powershell
+$zip = '.\MrTor downloads\MrTor-2.0.0-Windows-x64-Portable.zip'
+$json = '.\MrTor downloads\MrTor-update.json'
+try {
+    $meta = Get-Content -LiteralPath $json -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    $size = (Get-Item -LiteralPath $zip -ErrorAction Stop).Length
+    $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256 -ErrorAction Stop).Hash
+    if (($meta.size -is [int] -or $meta.size -is [long]) -and $size -eq $meta.size -and
+        $meta.sha256 -is [string] -and $hash -eq $meta.sha256) {
+        'ZIP size and SHA-256 both match.'
+    } else {
+        'Verification failed. Check the size and SHA-256.'
+    }
+} catch {
+    'Verification failed. Check the files and JSON format.'
+}
+```
+
+If either value differs or verification fails, **do not extract or run the ZIP contents**. Download both files again from the same official release.
+
 ## Run from source
 
 Use Python 3.12 x64 from the project root. On Windows, run these commands in PowerShell.
