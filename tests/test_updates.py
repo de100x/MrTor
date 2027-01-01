@@ -9,7 +9,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from zipfile import ZipFile
 
-from mrtor.updates import MAX_ARCHIVE, MAX_MANIFEST, UPDATE_MANIFEST, Release, _extract, _install, backup_profile, check_release, parse_manifest, stage_release
+from mrtor.updates import MAX_ARCHIVE, MAX_MANIFEST, UPDATE_MANIFEST, Release, _extract, _install, _trusted, backup_profile, check_release, parse_manifest, stage_release
 
 
 class PortableUpdateTests(unittest.TestCase):
@@ -78,6 +78,17 @@ class PortableUpdateTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check_release(repository)
                 request.assert_not_called()
+
+    def test_update_urls_must_be_plain_https_github_addresses(self):
+        path = "/de100x/MrTor/releases"
+        for url in (f"https://github.com{path}", f"https://github.com:443{path}"):
+            with self.subTest(url=url):
+                _trusted(url)
+        for url in (f"http://github.com{path}", f"https://github.com.example.org{path}",
+                    f"https://user@github.com{path}", f"https://user:secret@github.com{path}",
+                    f"https://github.com:8443{path}"):
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, "не принадлежит GitHub"):
+                _trusted(url)
 
     def test_check_reports_unavailable_or_invalid_public_metadata(self):
         for code, expected in ((404, "отсутствует файл"), (403, "ограничил доступ"), (429, "ограничил доступ")):
