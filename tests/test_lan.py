@@ -85,8 +85,31 @@ class LanTests(unittest.TestCase):
                     wait_until(lambda: seed.update()[0].state == "seeding")
                     handle = receive.engine.handles[key]
                     handle.connect_peer(("127.0.0.1", seed.session.listen_port()))
-                    wait_until(lambda: receive.engine.update()[0].progress == 1)
-                    self.assertEqual(handle.status().total_payload_download, len(data)-part)
+                    # The UI progress can include blocks still being written.
+                    # This fixture selects every file, so require a complete seed.
+                    def verified():
+                        receive.engine.update()
+                        status = handle.status()
+                        self.assertEqual(status.errc.value(), 0)
+                        if status.is_seeding and status.total_done == len(data):
+                            return status
+
+                    completed = wait_until(verified)
+                    # Check the session counter before a pause can reset it.
+                    self.assertEqual(completed.total_payload_download, len(data)-part)
+                    # Use the engine's alert pump so unrelated alerts are preserved
+                    # and an already pending checkpoint is followed by a flush.
+                    receive.engine.request_resume(key, flush=True)
+
+                    def checkpoint_saved():
+                        receive.engine.read_alerts()
+                        return key not in receive.engine.pending_resume
+
+                    wait_until(checkpoint_saved)
+                    self.assertNotIn(key, receive.engine.resume_failures)
+                    pieces = lt.read_resume_data(record.resume).have_pieces
+                    self.assertEqual(sum(pieces), lt.torrent_info(payload).num_pieces())
+                    self.assertEqual(receive.engine.update()[0].progress, 1)
                     self.assertEqual((Path(record.path)/"fixture.bin").read_bytes(),data)
                     self.assertEqual((root/"fixture.bin").read_bytes(),data[:part]+bytes(len(data)-part))
                 finally:
@@ -97,6 +120,31 @@ class LanTests(unittest.TestCase):
                     worker.lan_timer.stop()
                     worker.engine.begin_shutdown()
                     worker.engine.close()
+
+    def test_resume_keeps_locally_checked_pieces(self):
+        from unittest.mock import patch
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            payload, data = torrent(root, "partial.bin")
+            info = lt.torrent_info(payload)
+            (root / "partial.bin").write_bytes(data[:info.piece_length()])
+            expected = [True] + [False] * (info.num_pieces() - 1)
+            # Invalidate the alert-owned object when the temporary session ends.
+            real_session = lt.session
+            class Session(real_session):
+                def pop_alerts(self):
+                    alerts = super().pop_alerts()
+                    for alert in alerts:
+                        if isinstance(alert, lt.save_resume_data_alert):
+                            self.saved = alert.params
+                    return alerts
+                def remove_torrent(self, handle):
+                    if hasattr(self, "saved"):
+                        self.saved.have_pieces = []
+                    super().remove_torrent(handle)
+            with patch.object(lt, "session", Session):
+                params = verify(root, info, expected, Event())
+            self.assertEqual(lt.read_resume_data(lt.write_resume_data_buf(params)).have_pieces, expected)
 
     def test_only_local(self):
         for host in ("example.com","203.0.113.1","0.0.0.0","169.254.1.1"):

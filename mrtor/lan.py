@@ -119,7 +119,7 @@ def verify(folder, ti, bits, stop, heartbeat=lambda: None):
     params.flags = (flags.stop_when_ready | flags.disable_dht | flags.disable_lsd | flags.disable_pex
                     | flags.override_trackers | flags.override_web_seeds)
     handle = session.add_torrent(params)
-    saving = False
+    verified = None
     last = monotonic()
     try:
         while not stop.is_set():
@@ -130,14 +130,17 @@ def verify(folder, ti, bits, stop, heartbeat=lambda: None):
             for alert in session.pop_alerts():
                 if isinstance(alert, (lt.file_error_alert, lt.torrent_error_alert, lt.save_resume_data_failed_alert)):
                     raise OSError(alert.message())
-                if isinstance(alert, lt.torrent_checked_alert) and not saving:
-                    have = handle.status(lt.torrent_handle.query_pieces).pieces
-                    if any(b and (i >= len(have) or not have[i]) for i, b in enumerate(bits)):
+                if isinstance(alert, lt.torrent_checked_alert) and verified is None:
+                    verified = list(handle.status(lt.torrent_handle.query_pieces).pieces)
+                    if len(verified) != ti.num_pieces() or any(b and not v for b, v in zip(bits, verified)):
                         raise ValueError("LAN · " + ti.name() + " · hash")
                     handle.save_resume_data(lt.torrent_handle.flush_disk_cache)
-                    saving = True
-                if isinstance(alert, lt.save_resume_data_alert):
-                    restored = alert.params
+                if isinstance(alert, lt.save_resume_data_alert) and verified is not None:
+                    # The alert belongs to the temporary session. Copy its data
+                    # while the session is alive, before remove_torrent runs.
+                    restored = lt.read_resume_data(bytes(lt.write_resume_data_buf(alert.params)))
+                    if list(restored.have_pieces) != verified:
+                        raise ValueError("LAN · " + ti.name() + " · resume")
                     restored.flags = lt.add_torrent_params().flags
                     restored.ti = ti
                     return restored
